@@ -258,6 +258,17 @@ Working on BigNoteBox itself? The developer tools are a separate addon, `BigNote
 
 ---
 
+# 💬 Get in touch
+
+Feature ideas, bugs or just want to say hi? Open an issue or come by the Discord!
+
+[![GitHub: source and docs](https://img.shields.io/badge/GitHub-Source_and_docs-111111?style=for-the-badge&labelColor=555555&logo=github&logoColor=white)](https://github.com/DukulWoW/BigNoteBox)
+[![Issues: bugs and ideas](https://img.shields.io/badge/Issues-Bugs_and_ideas-3355CC?style=for-the-badge&labelColor=555555&logo=github&logoColor=white)](https://github.com/DukulWoW/BigNoteBox/issues/new/choose)
+[![Discord: join the community](https://img.shields.io/badge/Discord-Join_the_community-5865F2?style=for-the-badge&labelColor=555555&logo=discord&logoColor=white)](https://discord.gg/eDsQQkEPvU)
+[![Dukul.net: more addons](https://img.shields.io/badge/Dukul.net-More_addons-B8860B?style=for-the-badge&labelColor=555555)](https://dukul.net)
+
+---
+
 # 📜 License
 
 The code is licensed under the [GNU General Public License v3](LICENSE). The BigNoteBox and BigChatBox logos and the addon icon are All Rights Reserved, and the rest of the art is World of Warcraft art belonging to Blizzard Entertainment: see [LICENSE-ASSETS](LICENSE-ASSETS). Bundled libraries and fonts keep their own licenses. Releases up to v1.22.x were MIT licensed.
