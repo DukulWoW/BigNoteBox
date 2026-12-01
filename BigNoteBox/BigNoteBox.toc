@@ -4,7 +4,7 @@
 ## Notes: A notepad companion to BigChatBox - send notes to chat, capture chat as notes
 ## Author: Dukul
 ## Group: BigNoteBox
-## Version: 2.1.1
+## Version: 2.2.0
 ## SavedVariables: BigNoteBoxDB BigNoteBoxLocale
 ## LoadSavedVariablesFirst: 1
 ## OptionalDeps: BigChatBox, LibDBIcon-1.0, BigNoteBoxDB, BigNoteBox_History, BigNoteBox_Dev, DialogueUI, Immersion, WaypointUI, MapPinEnhanced, TomTom
@@ -65,7 +65,9 @@ UI\GlowOverlay.lua
 UI\Fonts.lua
 UI\SkinSystem.lua
 UI\ThemeSystem.lua
+#@do-not-package@
 Themes\Forever\Theme.lua
+#@end-do-not-package@
 UI\HeaderFonts.xml
 UI\TextColors.lua
 UI\IconButton.lua

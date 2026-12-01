@@ -60,11 +60,10 @@ BNB.WORLD_EVENTS = {
 local BY_KEY = {}
 for _, ev in ipairs(BNB.WORLD_EVENTS) do BY_KEY[ev.key] = ev end
 
--- Off for players until Dukul has placed the art on every client (Forever
--- and Classic draw the windows differently): no Appearance setting and no
--- event by date; Developer tools > Holiday still shows it (Dukul, 2026-10-26:
--- show it after Forever launches and has been tested there)
-BNB.WORLD_EVENTS_LIVE = false
+-- On for players since v2.2.0 (ALL-586, Dukul, 2026-12-01: "Let's do all", every
+-- client, Forever placed that day). false = no Appearance setting and no event by
+-- date; Developer tools > Holiday still shows it.
+BNB.WORLD_EVENTS_LIVE = true
 
 -- Piece sizes (the art's own pixel size) and how far above the edge it sits:
 -- yOff = the art's top edge above the window's top edge (positive = up)
@@ -174,6 +173,21 @@ local PLACE = {
         ["main:corner"]    = { x = -1,  y = -83,  s = 0.5 },
         ["main:explorer"]  = { x = -1,  y = -83,  s = 0.5 },
         ["welcome:newbtn"] = { x = -50, y = -30,  s = 0.8 },
+    },
+    -- Forever (Dukul, 2026-12-01). A client's entry for an id replaces Retail's
+    -- whole, so s / xl / xr are carried over from Retail where unchanged.
+    ["forever-normal"] = {
+        ["size:small"]     = { y = 41,  s = 0.9,  xl = 2,  xr = 125 },
+        ["size:large"]     = { y = 18,  s = 1,    xl = 0,  xr = 267 },
+        ["refbox:tab"]     = { x = 5,   y = -20,  s = 0.85 },
+        ["main:explorer"]  = { x = -118, y = -32, s = 0.55 },
+        ["main:top"]       = { x = -62, y = 19 },
+        ["main:corner"]    = { x = -29, y = -71,  s = 0.55 },
+    },
+    -- Every other Forever skin spot is Retail's
+    ["forever-skin"] = {
+        ["main:top"]       = { y = 10 },
+        ["welcome:newbtn"] = { x = -49, y = -26,  s = 0.8 },
     },
     -- Every other Classic spot is Retail's (Dukul, 2026-10-26)
     ["classic-normal"] = {  -- Dukul, 2026-10-26
