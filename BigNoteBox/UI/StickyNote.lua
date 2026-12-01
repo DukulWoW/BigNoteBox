@@ -1056,7 +1056,7 @@ local function CreateMiniTile(frame, noteID, note)
     tile:SetScript("OnMouseUp", function(self, btn)
         if btn == "RightButton" then
             -- Same full menu as the header/body (ALL-83 follow-up, 2026-09-26:
-            -- Kim expected right-click on the icon to bring the menu back,
+            -- Dukul expected right-click on the icon to bring the menu back,
             -- including "Restore", not a bare dismiss/close shortcut).
             if frame._showStickyCtxMenu then
                 frame._showStickyCtxMenu(tile)
@@ -1192,7 +1192,7 @@ local function BuildIconBadge(f, noteID, note)
 
     -- Left-click: toggle minimize (both when normal and when minimized)
     -- Right-click: the same full context menu as the mini tile / header / body
-    -- (ALL-83 follow-up, 2026-09-26: Kim expected the icon to behave the same
+    -- (ALL-83 follow-up, 2026-09-26: Dukul expected the icon to behave the same
     -- whether the note is open or minimized)
     iconFrame:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     iconFrame:SetScript("OnClick", function(self, btn)

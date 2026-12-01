@@ -363,7 +363,7 @@ PopulateTagManager = function()
                     nrow.goBtn:SetScript("OnClick", GoToNote)
 
                     -- Right-click: the full note-list menu with tag-specific
-                    -- entries pinned on top (Kim, ALL-83 scoping: "1. Perfect.")
+                    -- entries pinned on top (Dukul, ALL-83 scoping: "1. Perfect.")
                     nrow.frame:SetScript("OnMouseUp", function(self, mouseBtn)
                         if mouseBtn ~= "RightButton" then return end
                         if BNB.ShowNoteContextMenu then
