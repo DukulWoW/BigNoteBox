@@ -349,15 +349,29 @@ local function PopulateStickySettings(noteID)
                     function() SN.SetOnlyChar(noteID, key); if dd:IsVisible() then dd:GenerateMenu() end end)
             end
         end)
+        -- Tooltip on the label and the dropdown: it is about this sticky only,
+        -- not the note (Dukul, 2026-12-01: "So people don't confuse what it is")
+        local function ShowTip(self)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            local hr, hg, hb = BNB.HeaderColor()
+            GameTooltip:AddLine(L["STICKY_SHOW_ON"], hr, hg, hb)
+            GameTooltip:AddLine(L["STICKY_SHOW_ON_TIP"], 0.8, 0.8, 0.8, true)
+            if charNote then
+                GameTooltip:AddLine(" ")
+                GameTooltip:AddLine(L["STICKY_SHOW_ON_CHARNOTE"], 1, 1, 1, true)
+            end
+            GameTooltip:Show()
+        end
+        local hit = CreateFrame("Frame", nil, ct1)
+        hit:SetAllPoints(lbl)
+        hit:EnableMouse(true)
+        hit:SetScript("OnEnter", ShowTip)
+        hit:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        dd:HookScript("OnEnter", ShowTip)
+        dd:HookScript("OnLeave", function() GameTooltip:Hide() end)
         if charNote then
             dd:SetEnabled(false)
             lbl:SetAlpha(0.5)
-            dd:HookScript("OnEnter", function(self)
-                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-                GameTooltip:AddLine(L["STICKY_SHOW_ON_CHARNOTE"], 0.8, 0.8, 0.8, true)
-                GameTooltip:Show()
-            end)
-            dd:HookScript("OnLeave", function() GameTooltip:Hide() end)
         end
         f._showOnDD = dd
         ct1._y = y - 34
