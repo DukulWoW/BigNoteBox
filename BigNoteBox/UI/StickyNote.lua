@@ -2225,18 +2225,22 @@ local function CreateStickyFrame(noteID)
             root:CreateButton(locked and L["STICKY_UNLOCK_LABEL"] or L["STICKY_LOCK_LABEL"], function()
                 SN.SetLocked(noteID, not locked)
             end, { tip = L["STICKY_LOCK_TIP"] })
-            -- Show on: every character / only this one (ALL-654). A character
-            -- note's sticky always shows only on its character: both greyed.
+            -- Show on: every character / one of them (ALL-654). Another
+            -- character sends the sticky there. A character note's sticky
+            -- always shows only on its character: only that row, greyed.
             local onlyKey, charNote = SN.StickyChar(noteID)
-            local charTip
-            if charNote then charTip = L["STICKY_SHOW_ON_CHARNOTE"] end
             local showOn = root:CreateButton(L["STICKY_SHOW_ON"], nil)
             showOn:CreateRadio(L["STICKY_SHOW_ON_ALL"], function() return not onlyKey end,
-                function() SN.SetOnlyChar(noteID, false) end, { disabled = charNote })
-            showOn:CreateRadio(string.format(L["STICKY_SHOW_ON_ONLY"], SN.CharName(onlyKey or BNB.currentChar)),
-                function() return onlyKey ~= nil end,
-                function() SN.SetOnlyChar(noteID, true) end,
-                { disabled = charNote, tip = charTip })
+                function() SN.SetOnlyChar(noteID, nil) end, { disabled = charNote })
+            local keys = charNote and { onlyKey } or SN.ShowOnChoices(noteID)
+            for _, key in ipairs(keys) do
+                local charTip
+                if charNote then charTip = L["STICKY_SHOW_ON_CHARNOTE"] end
+                showOn:CreateRadio(string.format(L["STICKY_SHOW_ON_ONLY"], SN.CharName(key, true)),
+                    function() return onlyKey == key end,
+                    function() SN.SetOnlyChar(noteID, key) end,
+                    { disabled = charNote, tip = charTip })
+            end
             root:CreateButton(f._minimized and L["STICKY_RESTORE_TIP"] or L["STICKY_MINIMIZE_TO_ICON_TIP"], function()
                 SN.SetMinimized(noteID, not f._minimized)
             end)
@@ -3595,7 +3599,13 @@ function SN.StickyChar(noteID)
     if type(scope) == "string" and scope:sub(1, 5) == "char:" then return scope:sub(6), true end
     local db = DB()
     local rec = db and db.postits and db.postits[noteID]
-    return rec and rec.onlyChar or nil, false
+    local key = rec and rec.onlyChar
+    -- A character removed in Modules > Characters (or Danger Zone) is gone from
+    -- knownChars: its stickies fall back to every character instead of never
+    -- showing anywhere again
+    local kc = BigNoteBoxDB and BigNoteBoxDB.knownChars
+    if key and key ~= BNB.currentChar and not (kc and kc[key]) then key = nil end
+    return key, false
 end
 
 function SN.ShowsHere(noteID)
@@ -3603,20 +3613,49 @@ function SN.ShowsHere(noteID)
     return not key or key == BNB.currentChar
 end
 
--- on = only the character playing now, off = every character
-function SN.SetOnlyChar(noteID, on)
+-- key = a character key (nil = every character). Another character's key
+-- "sends" the sticky: it closes here but stays marked open, so it opens on
+-- that character at its next login (Dukul, 2026-12-01)
+function SN.SetOnlyChar(noteID, key)
     local db = DB(); if not (db and BNB.currentChar) then return end
     db.postits = db.postits or {}
     db.postits[noteID] = db.postits[noteID] or {}
-    db.postits[noteID].onlyChar = on and BNB.currentChar or nil
+    db.postits[noteID].onlyChar = key
     if SN._RefreshShowOn then SN._RefreshShowOn(noteID) end
+    if key and key ~= BNB.currentChar and SN.IsOpen and SN.IsOpen(noteID) then
+        SN.Close(noteID, true)
+        BNB:Print(string.format(L["STICKY_SENT_TO"], SN.CharName(key, true)))
+    end
 end
 
--- A character key as a short name for the menu ("Dakdak", not "Dakdak-Realm")
-function SN.CharName(key)
+-- A character key as a short name for the menu ("Dakdak", not "Dakdak-Realm"),
+-- in its class color when colored is set
+function SN.CharName(key, colored)
     local kc = BigNoteBoxDB and BigNoteBoxDB.knownChars
     local rec = kc and kc[key]
-    return (rec and rec.name) or (key and key:match("^[^-]+")) or "?"
+    local name = (rec and rec.name) or (key and key:match("^[^-]+")) or "?"
+    local cc = colored and rec and RAID_CLASS_COLORS and RAID_CLASS_COLORS[rec.class]
+    if cc and cc.colorStr then name = "|c" .. cc.colorStr .. name .. "|r" end
+    return name
+end
+
+-- The characters "Show on" offers: this one, then the five others played most
+-- recently (knownChars lastSeen; Dukul: "Maybe the last five active ones"),
+-- plus the one the sticky is set to if it is older than those
+function SN.ShowOnChoices(noteID)
+    local kc = BigNoteBoxDB and BigNoteBoxDB.knownChars or {}
+    local others = {}
+    for key, rec in pairs(kc) do
+        if key ~= BNB.currentChar then others[#others + 1] = { key = key, seen = rec.lastSeen or 0 } end
+    end
+    table.sort(others, function(a, b) return a.seen > b.seen end)
+    local list, set = { BNB.currentChar }, { [BNB.currentChar] = true }
+    for i = 1, math.min(5, #others) do
+        list[#list + 1] = others[i].key; set[others[i].key] = true
+    end
+    local cur = noteID and SN.StickyChar(noteID)
+    if cur and not set[cur] then list[#list + 1] = cur end
+    return list
 end
 
 function SN.RestoreSession()

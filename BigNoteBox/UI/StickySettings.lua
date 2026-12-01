@@ -336,12 +336,18 @@ local function PopulateStickySettings(noteID)
         local dd = BNB.SkinDropdown(CreateFrame("DropdownButton", nil, ct1, "WowStyle1DropdownTemplate"))
         dd:SetPoint("TOPLEFT", ct1, "TOPLEFT", lw, y)
         dd:SetWidth(SETTINGS_CW - lw)
-        local function Only() return (SN.StickyChar(noteID)) ~= nil end
+        local function Cur() return (SN.StickyChar(noteID)) end
         dd:SetupMenu(function(_, root)
-            root:CreateRadio(L["STICKY_SHOW_ON_ALL"], function() return not Only() end,
-                function() SN.SetOnlyChar(noteID, false); dd:GenerateMenu() end)
-            root:CreateRadio(string.format(L["STICKY_SHOW_ON_ONLY"], SN.CharName(onlyKey or BNB.currentChar)), Only,
-                function() SN.SetOnlyChar(noteID, true); dd:GenerateMenu() end)
+            root:CreateRadio(L["STICKY_SHOW_ON_ALL"], function() return Cur() == nil end,
+                function() SN.SetOnlyChar(noteID, nil); if dd:IsVisible() then dd:GenerateMenu() end end)
+            -- This character + the five played last (SN.ShowOnChoices); another
+            -- character sends the sticky there, which closes it and this window
+            local keys = charNote and { onlyKey } or SN.ShowOnChoices(noteID)
+            for _, key in ipairs(keys) do
+                root:CreateRadio(string.format(L["STICKY_SHOW_ON_ONLY"], SN.CharName(key, true)),
+                    function() return Cur() == key end,
+                    function() SN.SetOnlyChar(noteID, key); if dd:IsVisible() then dd:GenerateMenu() end end)
+            end
         end)
         if charNote then
             dd:SetEnabled(false)
