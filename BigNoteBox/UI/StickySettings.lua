@@ -321,6 +321,42 @@ local function PopulateStickySettings(noteID)
         if BNB.RefreshStickyEyeBtn then BNB.RefreshStickyEyeBtn() end
     end
 
+    -- Show on: every character / only this one (ALL-654; Dukul, 2026-12-01: in
+    -- the General tab too, above the state buttons). Same store as the sticky's
+    -- right-click Show on (SN.SetOnlyChar). A character note's sticky always
+    -- shows only on its character: greyed, the tooltip says why.
+    do
+        local y = ct1._y
+        local lbl = ct1:CreateFontString(nil, "OVERLAY", "BNBFontNormal")
+        lbl:SetPoint("TOPLEFT", ct1, "TOPLEFT", 0, y - 6)
+        BNB.SetTextWhite(lbl)
+        lbl:SetText(L["STICKY_SHOW_ON"])
+        local onlyKey, charNote = SN.StickyChar(noteID)
+        local lw = math.ceil(lbl:GetStringWidth()) + 10
+        local dd = BNB.SkinDropdown(CreateFrame("DropdownButton", nil, ct1, "WowStyle1DropdownTemplate"))
+        dd:SetPoint("TOPLEFT", ct1, "TOPLEFT", lw, y)
+        dd:SetWidth(SETTINGS_CW - lw)
+        local function Only() return (SN.StickyChar(noteID)) ~= nil end
+        dd:SetupMenu(function(_, root)
+            root:CreateRadio(L["STICKY_SHOW_ON_ALL"], function() return not Only() end,
+                function() SN.SetOnlyChar(noteID, false); dd:GenerateMenu() end)
+            root:CreateRadio(string.format(L["STICKY_SHOW_ON_ONLY"], SN.CharName(onlyKey or BNB.currentChar)), Only,
+                function() SN.SetOnlyChar(noteID, true); dd:GenerateMenu() end)
+        end)
+        if charNote then
+            dd:SetEnabled(false)
+            lbl:SetAlpha(0.5)
+            dd:HookScript("OnEnter", function(self)
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                GameTooltip:AddLine(L["STICKY_SHOW_ON_CHARNOTE"], 0.8, 0.8, 0.8, true)
+                GameTooltip:Show()
+            end)
+            dd:HookScript("OnLeave", function() GameTooltip:Hide() end)
+        end
+        f._showOnDD = dd
+        ct1._y = y - 34
+    end
+
     -- The sticky's right-click Lock / Unlock writes into this same cfg table
     -- and refreshes the labels (SN.SetLocked, ALL-257)
     f._cfg = cfg
@@ -1048,6 +1084,13 @@ end
 function SN._IsSettingsOpenFor(noteID)
     local f = _stickySettingsFrame
     return f and f:IsShown() and _stickySettingsNoteID == noteID
+end
+
+-- Show on changed from the sticky's right-click menu (ALL-654): the open
+-- settings window's dropdown reads it again
+function SN._RefreshShowOn(noteID)
+    local f = _stickySettingsFrame
+    if f and f._showOnDD and SN._IsSettingsOpenFor(noteID) then f._showOnDD:GenerateMenu() end
 end
 
 -- Instant hide, no fade and no ApplyConfig: used when the sticky itself is

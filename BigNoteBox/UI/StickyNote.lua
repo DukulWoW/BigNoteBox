@@ -3609,6 +3609,7 @@ function SN.SetOnlyChar(noteID, on)
     db.postits = db.postits or {}
     db.postits[noteID] = db.postits[noteID] or {}
     db.postits[noteID].onlyChar = on and BNB.currentChar or nil
+    if SN._RefreshShowOn then SN._RefreshShowOn(noteID) end
 end
 
 -- A character key as a short name for the menu ("Dakdak", not "Dakdak-Realm")

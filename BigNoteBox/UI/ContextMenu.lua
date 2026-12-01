@@ -82,7 +82,11 @@ local ART     = "Interface\\AddOns\\BigNoteBox\\Assets\\ContextMenu\\"
 local LAYERS  = ART .. "Layers\\"    -- cm-background-inactive/-active/-warning, -highlight
 local SYMBOLS = ART .. "Symbols\\"   -- cm-<icon>, 64x64 on the plate's canvas
 local ARROW   = "Interface\\ChatFrame\\ChatFrameExpandArrow"
-local RADIO   = "Interface\\Common\\UI-DropDownRadioChecks"   -- top half: on 0-.5, off .5-1
+-- Radio and check rows: our checkbox art (Dukul, 2026-12-01, ALL-654), the box
+-- always, the tick while on; normal = ui-cb-box / -mark, skin = ui-cb-skin-box
+-- in the preset border colour / -check in the accent (as BNB.SkinCheckbox)
+local CB      = "Interface\\AddOns\\BigNoteBox\\Assets\\UI\\ui-cb-"
+local MARK_SZ = 20   -- the 64x64 canvas drawn at this size: the box about 15 px
 local WARNING  = { danger = true }   -- red plate on hover (Delete permanently)
 local UNTINTED = { danger = true }   -- skin look keeps the red
 
@@ -160,9 +164,9 @@ function Desc:CreateCheckbox(text, isSelected, onSelect, opts)
 end
 
 -- The radio / check mark, on or off
-local function SetMark(mark, it, on)
-    local t0 = it.check and 0.5 or 0
-    mark:SetTexCoord(on and 0 or 0.5, on and 0.5 or 1, t0, t0 + 0.5)
+local function SetMark(mark, _, on)
+    if mark._tick then mark._tick:SetShown(on and mark:IsShown() or false) end
+    mark._on = on
 end
 
 function Desc:CreateDivider()
@@ -550,10 +554,12 @@ local function NewRow(f)
     r._plate:SetSize(ICON, ICON)
     r._plate:SetPoint("LEFT", 4, 0)
     r._icon = r:CreateTexture(nil, "ARTWORK", nil, 1)
-    r._mark = r:CreateTexture(nil, "ARTWORK", nil, 1)   -- radio mark
-    r._mark:SetTexture(RADIO)
-    r._mark:SetSize(16, 16)
-    r._mark:SetPoint("LEFT", 5, 0)
+    r._mark = r:CreateTexture(nil, "ARTWORK", nil, 1)   -- radio / check: the box
+    r._mark:SetSize(MARK_SZ, MARK_SZ)
+    r._mark:SetPoint("CENTER", r, "LEFT", 13, 0)
+    r._mark._tick = r:CreateTexture(nil, "ARTWORK", nil, 2)   -- the tick, while on
+    r._mark._tick:SetAllPoints(r._mark)
+    r._mark._tick:Hide()
     r._text = r:CreateFontString(nil, "OVERLAY", "BNBFontHighlight")
     r._text:SetJustifyH("LEFT")
     r._text:SetWordWrap(false)
@@ -645,7 +651,7 @@ local function Fill(f, d)
         r._iconCoord = nil
         r._disabled, r._hasSub = false, false
         r._hl:Hide()
-        r._div:Hide(); r._arrow:Hide(); r._icon:Hide(); r._plate:Hide(); r._text:Hide(); r._mark:Hide()
+        r._div:Hide(); r._arrow:Hide(); r._icon:Hide(); r._plate:Hide(); r._text:Hide(); r._mark:Hide(); r._mark._tick:Hide()
         if r._ib then for _, b in ipairs(r._ib) do b:Hide() end end
         if r._gapHost then r._gapHost:Hide(); r._gapHost._ln:Hide() end
         if r._tl then for _, b in ipairs(r._tl) do b:Hide() end end
@@ -791,14 +797,21 @@ local function Fill(f, d)
             r._text:SetText(it.text or "")
             r._text:Show()
             if it.kind == "radio" then
-                SetMark(r._mark, it, it.isSelected and it.isSelected() and true or false)
-                if _skin then   -- tinted like the dividers
-                    local _, _, _, br, bg_, bb = SkinColours()
-                    r._mark:SetDesaturated(true); r._mark:SetVertexColor(br, bg_, bb)
+                local mk, tick = r._mark, r._mark._tick
+                if _skin then   -- as BNB.SkinCheckbox: box in the border colour (capped), tick in the accent
+                    local p = BNB.GetSkinPreset()
+                    local br, bg_, bb = BNB.SkinBorderOf(p)
+                    local k = math.min(1, 1 / math.max(br, bg_, bb, 0.001))
+                    mk:SetTexture(CB .. "skin-box"); mk:SetVertexColor(br * k, bg_ * k, bb * k)
+                    tick:SetTexture(CB .. "skin-check"); tick:SetVertexColor(BNB.SkinAccentOf(p))
                 else
-                    r._mark:SetDesaturated(false); r._mark:SetVertexColor(1, 1, 1)
+                    mk:SetTexture(CB .. "box"); mk:SetVertexColor(1, 1, 1)
+                    tick:SetTexture(CB .. "mark"); tick:SetVertexColor(1, 1, 1)
                 end
-                r._mark:Show()
+                mk:SetAlpha(r._disabled and 0.5 or 1)
+                tick:SetDesaturated(r._disabled)
+                mk:Show()
+                SetMark(mk, it, it.isSelected and it.isSelected() and true or false)
                 if it.opts.iconTex then
                     r._iconKey, r._iconTex = "tex", it.opts.iconTex
                     r._icon:SetSize(ICON, ICON)
