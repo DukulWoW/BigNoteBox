@@ -76,6 +76,22 @@ jobs:
           zip -qr "$ZIP" BigNoteBox_Dev
           gh release upload "$GITHUB_REF_NAME" "$ZIP" --clobber
 
+      # The player-facing notes to the Dukul Discord changelog channel (Dukul, 2026-11-28): only for a
+      # real release (a tag push), only after the uploads above went through, and never able to fail
+      # the release. A repost or a missed one: the "Post changelog to Discord" workflow (discord.yml).
+      - name: Post the notes to Discord
+        if: github.event_name == 'push'
+        continue-on-error: true
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_CHANGELOG_WEBHOOK }}
+          ADDON_NAME: BigNoteBox
+          ADDON_COLOR: d4b07f
+          ADDON_ICON: https://raw.githubusercontent.com/DukulWoW/BigNoteBox/main/.github/logo.png
+          CURSEFORGE_URL: https://www.curseforge.com/wow/addons/bignotebox
+          WOWI_URL: https://www.wowinterface.com/downloads/info27121-BigNoteBox.html
+          WAGO_URL: https://addons.wago.io/addons/bignotebox
+        run: python3 .github/discord-changelog.py "${{ github.ref_name }}" CHANGELOG.md
+
       - name: Keep the build for inspection
         if: always()
         uses: actions/upload-artifact@v4
