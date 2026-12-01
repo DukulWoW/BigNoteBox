@@ -223,16 +223,22 @@ local function BuildGeneralTab(sf, ct)
         -- Dukul.net first, on the left (Dukul 2026-10-13). Not in
         -- BNB.SITE_LINKS: that list is the download sites, and the welcome
         -- note links every name in it
-        local SITES = { { key = "dukul", name = "Dukul.net", url = "https://dukul.net", tipSub = L["CFG_AUTHOR_TIP"] } }
+        local SITES = { { key = "dukul", name = "Dukul.net", url = "https://dukul.net", tipSub = L["CFG_AUTHOR_TIP"] },
+                        -- Discord next to it (Dukul, 2026-12-01; art from Duskfall)
+                        { key = "discord", name = "Discord", url = BNB.DISCORD_URL, tipSub = L["CFG_DISCORD_TIP"] } }
         for _, site in ipairs(BNB.SITE_LINKS) do SITES[#SITES + 1] = site end
+        -- More Features spans the whole row and the row starts at its left
+        -- edge: centred under a narrower button, six links ran past the
+        -- window's right edge (Dukul, 2026-12-01)
         local rowW = #SITES * LINK_SZ + (#SITES - 1) * LINK_GAP
+        moreBtn:SetWidth(math.max(moreBtn:GetWidth(), rowW))
         for i, site in ipairs(SITES) do
             local url = site.url
             local b = BNB.CreateIconButton(ct, LINK_SZ, site.key, {
                 tip = site.name, tipSub = site.tipSub or string.format(L["CFG_SITE_LINK_TIP"], site.name), tipWrap = true,
                 onClick = function(self) BNB.ShowClipboardHint(url, self, true, true) end,
             })
-            b:SetPoint("TOPLEFT", moreBtn, "BOTTOM", -math.floor(rowW / 2) + (i - 1) * (LINK_SZ + LINK_GAP), -6)
+            b:SetPoint("TOPLEFT", moreBtn, "BOTTOMLEFT", (i - 1) * (LINK_SZ + LINK_GAP), -6)
         end
     end
     moreBtn:SetScript("OnClick", function()

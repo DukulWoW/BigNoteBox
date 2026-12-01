@@ -19,6 +19,10 @@ BNB.SITE_LINKS = {
     { key = "wowinterface", name = "WoWInterface", url = "https://www.wowinterface.com/downloads/info27121-BigNoteBox.html" },
 }
 
+-- The BigNoteBox community on Discord: its link button on Settings > General,
+-- next to Dukul.net (Dukul, 2026-12-01). Not a download site, so not above
+BNB.DISCORD_URL = "https://discord.gg/eDsQQkEPvU"
+
 -- Chat line prefixed with the addon name in colour. Lives here, in the first
 -- file, so every later file can print (moved from SlashCommands.lua, ARCH-06).
 function BNB:Print(msg)

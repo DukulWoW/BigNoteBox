@@ -13,6 +13,7 @@ local L = BigNoteBox.L
 L["ADDON_NAME"]   = "BigNoteBox"
 L["AUTHOR"]       = "von Dukul"
 L["CFG_AUTHOR_TIP"] = "Link zu dukul.net kopieren"
+L["CFG_DISCORD_TIP"] = "Link zur BigNoteBox-Community auf Discord kopieren: Neuigkeiten, Hilfe und Ideen"
 L["CFG_SITE_LINK_TIP"] = "Link zu BigNoteBox auf %s kopieren"   -- %s = GitHub, CurseForge, Wago, WoWInterface (ALL-431)
 L["LOADED_MSG"]   = "BigNoteBox v%s geladen! Tippe /bnb für die Optionen."
 

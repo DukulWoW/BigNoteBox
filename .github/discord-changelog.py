@@ -25,6 +25,10 @@ LIMIT = 3900   # under Discord's 4096, room for the "full notes" line
 def card_text(lines):
     out = []
     for line in lines:
+        # The "join us on Discord" line at the top of the notes: not in the post
+        # that already sits in the Discord
+        if "discord.gg/" in line or "discord.com/invite/" in line:
+            continue
         if line.startswith("#### "):
             out.append("***" + line[5:].strip() + "***")
         elif line.startswith("### "):
