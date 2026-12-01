@@ -2225,6 +2225,18 @@ local function CreateStickyFrame(noteID)
             root:CreateButton(locked and L["STICKY_UNLOCK_LABEL"] or L["STICKY_LOCK_LABEL"], function()
                 SN.SetLocked(noteID, not locked)
             end, { tip = L["STICKY_LOCK_TIP"] })
+            -- Show on: every character / only this one (ALL-654). A character
+            -- note's sticky always shows only on its character: both greyed.
+            local onlyKey, charNote = SN.StickyChar(noteID)
+            local charTip
+            if charNote then charTip = L["STICKY_SHOW_ON_CHARNOTE"] end
+            local showOn = root:CreateButton(L["STICKY_SHOW_ON"], nil)
+            showOn:CreateRadio(L["STICKY_SHOW_ON_ALL"], function() return not onlyKey end,
+                function() SN.SetOnlyChar(noteID, false) end, { disabled = charNote })
+            showOn:CreateRadio(string.format(L["STICKY_SHOW_ON_ONLY"], SN.CharName(onlyKey or BNB.currentChar)),
+                function() return onlyKey ~= nil end,
+                function() SN.SetOnlyChar(noteID, true) end,
+                { disabled = charNote, tip = charTip })
             root:CreateButton(f._minimized and L["STICKY_RESTORE_TIP"] or L["STICKY_MINIMIZE_TO_ICON_TIP"], function()
                 SN.SetMinimized(noteID, not f._minimized)
             end)
@@ -3570,6 +3582,42 @@ function SN.RefreshNote(noteID)
     ApplyIconDecoration(f._miniTile,  f._miniTile  and f._miniTile._iconTex,  note3, noteBorder3, borderScale3, borderOffset3, borderBright3)
 end
 
+-- Sticky notes per character (ALL-654, OrtusX on CurseForge, Dukul 2026-11-25).
+-- A character note's sticky reopens only on that character; an account-wide
+-- note's sticky can be kept to one character with "Show on" in its right-click
+-- menu (postits[id].onlyChar = the character key, nil = every character). On
+-- other characters the sticky stays marked open, it is just not opened there.
+-- Returns the character the sticky belongs to (or nil) and whether that comes
+-- from the note's own scope (then "Show on" cannot change it).
+function SN.StickyChar(noteID)
+    local note = BNB.GetNote and BNB.GetNote(noteID)
+    local scope = note and note.scope
+    if type(scope) == "string" and scope:sub(1, 5) == "char:" then return scope:sub(6), true end
+    local db = DB()
+    local rec = db and db.postits and db.postits[noteID]
+    return rec and rec.onlyChar or nil, false
+end
+
+function SN.ShowsHere(noteID)
+    local key = SN.StickyChar(noteID)
+    return not key or key == BNB.currentChar
+end
+
+-- on = only the character playing now, off = every character
+function SN.SetOnlyChar(noteID, on)
+    local db = DB(); if not (db and BNB.currentChar) then return end
+    db.postits = db.postits or {}
+    db.postits[noteID] = db.postits[noteID] or {}
+    db.postits[noteID].onlyChar = on and BNB.currentChar or nil
+end
+
+-- A character key as a short name for the menu ("Dakdak", not "Dakdak-Realm")
+function SN.CharName(key)
+    local kc = BigNoteBoxDB and BigNoteBoxDB.knownChars
+    local rec = kc and kc[key]
+    return (rec and rec.name) or (key and key:match("^[^-]+")) or "?"
+end
+
 function SN.RestoreSession()
     local db = DB(); if not db or not db.postits then return end
     if not BNB.StickiesEnabled() then return end   -- ALL-343: kept for when it is back on
@@ -3579,7 +3627,7 @@ function SN.RestoreSession()
         and BigNoteBoxDB.stickiesHiddenPersist
         and BigNoteBoxDB.stickiesHidden
     for noteID, rec in pairs(db.postits) do
-        if rec and rec.shown and BNB.GetNote(noteID) then
+        if rec and rec.shown and BNB.GetNote(noteID) and SN.ShowsHere(noteID) then   -- ALL-654
             C_Timer.After(0.1, function()
                 -- noESCOpen=true: suppress ShowUIPanel(GameMenuFrame) on restore
                 -- so reloading/relogging doesn't pop the ESC menu open.

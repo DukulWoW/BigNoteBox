@@ -10,9 +10,11 @@
 local BNB = BigNoteBox
 
 BNB.PATCH_HISTORY = {
-    { version = "2.2.0", time = 1796120456, entries = {
+    { version = "2.2.0", time = 1796121958, entries = {
         "|cff66bb6aNew:|r World events: snow on BigNoteBox's windows during the Feast of Winter Veil. {link*bnbui:settings.appearance*Settings > Appearance} > World events turns it off, or keeps an event's look all year. Snow also falls behind the Reference Box model and around the Focus mode window.",
-        "|cff66bb6aChange:|r Delete, Move to Trash, Empty Trash and the other \"are you sure?\" boxes are now BigNoteBox's own dialog, in the addon's look (skinned in skin mode), sitting on the window they belong to. In combat the game's own box is used, so Enter and Esc keep working.",
+        "|cff66bb6aNew:|r Sticky notes per character: right-click a sticky > Show on, and pick every character (the default) or only the one you are playing.",
+        "|cff66bb6aChange:|r Stickies of a character's notes now open only on that character, not on all of them.",
+        "|cff66bb6aChange:|r Every dialog has been redone: the \"are you sure?\" questions, name boxes and paste boxes (Delete, Move to Trash, Empty Trash, Rename and the rest) are now BigNoteBox's own, in the addon's look (skinned in skin mode) and sitting on the window they belong to. A second dialog waits for the first instead of replacing it. In combat the game's own box is used, so Enter and Esc keep working.",
     } },
     { version = "2.1.1", time = 1794952405, entries = {
         "|cff66bb6aFixed:|r A Lua error that repeated in dungeons and raids (Ragefire Chasm on WoW Forever) while a note had a situation: the game now hides some names there, and BigNoteBox skips them.",
