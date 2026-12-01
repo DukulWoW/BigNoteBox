@@ -3639,17 +3639,33 @@ function SN.CharName(key, colored)
     return name
 end
 
--- The characters "Show on" offers: this one, then the five others played most
--- recently (knownChars lastSeen; Dukul: "Maybe the last five active ones"),
--- plus the one the sticky is set to if it is older than those
+-- The characters "Show on" offers: this one, then the ones pinned on the
+-- character sidebar in their pinned order (Dukul: "if a character is pinned on
+-- the character sidebar, it also pins them in the menu"), then the five others
+-- played most recently (knownChars lastSeen; Dukul: "Maybe the last five active
+-- ones"), plus the one the sticky is set to if it is none of those. Characters
+-- hidden from the sidebar are left out, as there.
 function SN.ShowOnChoices(noteID)
     local kc = BigNoteBoxDB and BigNoteBoxDB.knownChars or {}
-    local others = {}
+    local pinned, others = {}, {}
     for key, rec in pairs(kc) do
-        if key ~= BNB.currentChar then others[#others + 1] = { key = key, seen = rec.lastSeen or 0 } end
+        if key ~= BNB.currentChar and not rec.slotHidden then
+            local t = rec.slotPinned and pinned or others
+            t[#t + 1] = { key = key, seen = rec.lastSeen or 0, order = rec.pinnedOrder or 99 }
+        end
     end
-    table.sort(others, function(a, b) return a.seen > b.seen end)
+    table.sort(pinned, function(a, b)
+        if a.order ~= b.order then return a.order < b.order end
+        return a.key < b.key
+    end)
+    table.sort(others, function(a, b)
+        if a.seen ~= b.seen then return a.seen > b.seen end
+        return a.key < b.key
+    end)
     local list, set = { BNB.currentChar }, { [BNB.currentChar] = true }
+    for _, c in ipairs(pinned) do
+        list[#list + 1] = c.key; set[c.key] = true
+    end
     for i = 1, math.min(5, #others) do
         list[#list + 1] = others[i].key; set[others[i].key] = true
     end
