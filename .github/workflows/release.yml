@@ -85,7 +85,7 @@ jobs:
         env:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_CHANGELOG_WEBHOOK }}
           ADDON_NAME: BigNoteBox
-          ADDON_COLOR: d4b07f
+          ADDON_COLOR: 4caf50
           ADDON_ICON: https://raw.githubusercontent.com/DukulWoW/BigNoteBox/main/.github/logo.png
           CURSEFORGE_URL: https://www.curseforge.com/wow/addons/bignotebox
           WOWI_URL: https://www.wowinterface.com/downloads/info27121-BigNoteBox.html
