@@ -815,6 +815,7 @@ local function BuildFocusFrame()
     ButtonFrameTemplate_HideButtonBar(f)
     if f.Inset then f.Inset:Hide() end
     BNB.SeatChrome(f)   -- FOR-05: Forever border offset (UI/Chrome.lua)
+    BNB.DressWindow(f)  -- normal-mode theme (ALL-647 S2); may replace f.CloseButton
     f._forGlow = BNB.AddForeverGlow(f, f.Bg)   -- Forever: glow over the wood grain
     f:SetAlpha(0.95)
     f:SetTitle(L["FOCUS_MODE_TITLE"])

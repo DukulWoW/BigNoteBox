@@ -196,17 +196,25 @@ local PLACE = {
     },
 }
 
+-- A theme with the Forever look on Retail / Classic (ALL-647 S2) has a look of
+-- its own ("retail-forever"), whose missing spots come from Forever's
 local function LookKey()
     local client = (BNB.IsForever and "forever") or (BNB.IsClassic and "classic") or "retail"
     local look = (BigNoteBoxDB and BigNoteBoxDB.skinMode) and "skin" or "normal"
+    if look == "normal" and not BNB.IsForever and BNB.ForeverLook and BNB.ForeverLook() then
+        return client .. "-forever", "retail-normal", "forever-normal"
+    end
     return client .. "-" .. look, "retail-" .. look
 end
 
--- PLACE's entry for an id (this client's, else Retail's), or nil
+-- PLACE's entry for an id (this client's, else the look's model, else
+-- Retail's), or nil
 local function Placed(id)
-    local key, retail = LookKey()
+    local key, retail, model = LookKey()
     local own = PLACE[key] and PLACE[key][id]
     if own then return own end
+    local m = model and PLACE[model] and PLACE[model][id]
+    if m then return m end
     return PLACE[retail] and PLACE[retail][id]
 end
 

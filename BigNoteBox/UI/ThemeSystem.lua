@@ -14,10 +14,15 @@
 --   BNB.RegisterTheme(key, def)   def = {
 --       labelKey  = locale key of the dropdown label
 --       available = function() -> bool, nil = every client
---       DressWindow(f) = draw a ButtonFrameTemplate window in the theme; runs
---                        from BNB.SeatChrome, after our close button exists
---                        and before any content. f.CloseButton may be
---                        replaced (the window sets its OnClick afterwards).
+--       DressWindow(f, opts) = draw a ButtonFrameTemplate window in the
+--                        theme; runs right after BNB.SeatChrome, after our
+--                        close button exists and before any content.
+--                        f.CloseButton may be replaced (the window sets its
+--                        OnClick afterwards). opts.noGlow = no glow over the
+--                        whole window (the window glows its own panes).
+--       foreverLook = true: the theme draws the Forever client's look, so the
+--                        Forever-only extras (pane glows, the main window's
+--                        quest-log strip, Forever's snow spots) come with it
 --       (S2-S4 add more builders: buttons, scrollbars, sliders; a missing
 --        builder = the Default look for that piece)
 --   }
@@ -25,7 +30,9 @@
 --   BNB.ThemeList()        -> { key, ... } the themes this client can pick,
 --                             "default" first
 --   BNB.ThemeLabel(key)    -> label for the dropdown
---   BNB.DressWindow(f)     -> the active theme's DressWindow, pcall-wrapped
+--   BNB.DressWindow(f, opts) -> the active theme's DressWindow, pcall-wrapped
+--   BNB.ForeverLook()      -> true on the Forever client, or while a
+--                             foreverLook theme draws the windows
 
 local BNB = BigNoteBox
 if not BNB then return end
@@ -79,7 +86,15 @@ function BNB.ThemeLabel(key)
     return key
 end
 
-function BNB.DressWindow(f)
+function BNB.DressWindow(f, opts)
     local def = BNB.ActiveTheme()
-    if def and def.DressWindow and f then pcall(def.DressWindow, f) end
+    if def and def.DressWindow and f then pcall(def.DressWindow, f, opts or {}) end
+end
+
+-- The Forever client's look: the client itself, or a theme that draws it on
+-- Retail / Classic (ALL-647 S2)
+function BNB.ForeverLook()
+    if BNB.IsForever then return true end
+    local def = BNB.ActiveTheme()
+    return (def and def.foreverLook) and true or false
 end

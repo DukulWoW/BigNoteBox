@@ -546,6 +546,9 @@ local TOPBAR_ARTS = {
                 y = -22, h = 66, cropTop = 38, tileW = 64, l = 8, r = 2, lift = 5,
                 header = 82 },
 }
+-- A theme with the Forever look (ALL-647 S2) takes Forever's set in
+-- BuildClassicChrome: the settings are not loaded yet here. On a client that
+-- lacks Forever's file the strip is left out (TopBarArtKnown)
 local TOPBAR_ART = BNB.IsForever and TOPBAR_ARTS.forever or TOPBAR_ARTS.retail
 
 -- Toolbar icon row (see TOOLBAR ICON ROW below); declared here so the live
@@ -641,6 +644,10 @@ local function BuildClassicChrome()
     ButtonFrameTemplate_HideButtonBar(f)
     if f.Inset then f.Inset:Hide() end
     BNB.SeatChrome(f)   -- FOR-05: Forever border offset (UI/Chrome.lua)
+    -- Normal-mode theme (ALL-647 S2): before the title-bar buttons, which hang
+    -- off f.CloseButton; the panes glow on their own (StylePanes), as on Forever
+    BNB.DressWindow(f, { noGlow = true })
+    if BNB.ForeverLook() then TOPBAR_ART = TOPBAR_ARTS.forever end
     f:SetAlpha(0.95)
     f:SetTitle(BNB.MainWindowTitle())
     local drawn = AddTopBarArt(f)   -- ALL-240

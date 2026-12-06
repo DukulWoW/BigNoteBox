@@ -120,8 +120,12 @@ local FOREVER_GLOW = "Interface\\AddOns\\BigNoteBox\\Assets\\UI\\ui-bg-sp-highli
 -- (UI/SearchChrome.lua, panelBg).
 BNB.FOREVER_GLOW_TEXTURE = FOREVER_GLOW
 
+-- Also under a theme with the Forever look (ALL-647 S2, BNB.ForeverLook). A
+-- themed window already glows over its Bg (Themes/Forever DressBg): asked for
+-- that one again, the same glow comes back.
 function BNB.AddForeverGlow(host, region)
-    if not (BNB.IsForever and host) then return end
+    if not (host and BNB.ForeverLook and BNB.ForeverLook()) then return end
+    if host._themeGlow and region and region == host.Bg then return host._themeGlow end
     local glow = host:CreateTexture(nil, "BACKGROUND", nil, 7)
     glow:SetAllPoints(region or host)
     glow:SetTexture(FOREVER_GLOW)

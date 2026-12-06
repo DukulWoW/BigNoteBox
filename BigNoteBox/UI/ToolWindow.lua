@@ -74,8 +74,9 @@ local function BuildNormal(o)
     if f.Inset then f.Inset:Hide() end
     BNB.SeatChrome(f)   -- FOR-05: Forever border offset (UI/Chrome.lua)
     -- Normal-mode theme (ALL-647, UI/ThemeSystem.lua): Default does nothing;
-    -- a theme may replace f.CloseButton, so before its OnClick is set below
-    BNB.DressWindow(f)
+    -- a theme may replace f.CloseButton, so before its OnClick is set below.
+    -- noGlow windows glow their own panes, as on Forever (S2)
+    BNB.DressWindow(f, { noGlow = o.noGlow })
     if not o.noGlow then
         f._forGlow = BNB.AddForeverGlow(f, f.Bg)   -- Forever: glow over the wood grain
     end

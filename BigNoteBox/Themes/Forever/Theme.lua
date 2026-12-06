@@ -5,6 +5,9 @@
 -- _work/tools/forever-art.py; tuned in the dev test window /bnbforever
 -- (BigNoteBox_Dev/ForeverThemeTest.lua), whose numbers these are.
 --
+-- S2 (2026-12-06): the main window, Focus mode and the rich preview too; the
+-- main window keeps its pane glows (opts.noGlow) and, with foreverLook, gets
+-- the Forever client's quest-log strip and snow spots.
 -- S1 (2026-11-10): tool windows (BNB.CreateToolWindow in normal mode). The
 -- window stays a ButtonFrameTemplate, so its title, close button handle and
 -- content anchors work as tuned; only the template's border art is hidden
@@ -80,8 +83,9 @@ local function BuildFrame(f)
 end
 
 -- Wood grain with the soft orange glow (the Forever look the Forever client's
--- normal mode has, UI/Chrome.lua), kept inside the frame
-local function DressBg(f)
+-- normal mode has, UI/Chrome.lua), kept inside the frame. noGlow: the window
+-- glows its own panes instead (main window, History compare), as on Forever
+local function DressBg(f, noGlow)
     local bg = f.Bg or f:CreateTexture(nil, "BACKGROUND")
     f.Bg = bg
     bg:SetTexture(BG, "REPEAT", "REPEAT")
@@ -92,6 +96,7 @@ local function DressBg(f)
     bg:SetPoint("TOPLEFT", f, "TOPLEFT", i, -i)
     bg:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -i, i)
     bg:Show()
+    if noGlow then return end
     local glow = f:CreateTexture(nil, "BACKGROUND", nil, 7)
     glow:SetAllPoints(bg)
     glow:SetTexture(GLOW)
@@ -125,7 +130,7 @@ local function DressClose(f, level, cy)
     f.CloseButton = b
 end
 
-local function DressWindow(f)
+local function DressWindow(f, opts)
     if f._bnbThemed then return end
     f._bnbThemed = "forever"
     local tc = f.TitleContainer
@@ -143,7 +148,7 @@ local function DressWindow(f)
         if not keep[ch] then ch:Hide() end
     end
 
-    DressBg(f)
+    DressBg(f, opts and opts.noGlow)
     local chrome = BuildFrame(f)
     f._themeChrome = chrome
     local lvl = chrome:GetFrameLevel()
@@ -165,4 +170,5 @@ BNB.RegisterTheme("forever", {
     labelKey  = "CFG_THEME_FOREVER",
     available = function() return not BNB.IsForever end,
     DressWindow = DressWindow,
+    foreverLook = true,
 })
