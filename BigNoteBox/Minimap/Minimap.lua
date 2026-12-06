@@ -151,6 +151,8 @@ if LDB then
         type = "data source",
         icon = ICON_PATH,
         label = "BigNoteBox",
+        -- Broker bars that group by addon (XIV Databar) read parent or tocname; without it BNB lands under "Other" (Dukul, 2026-12-06)
+        tocname = "BigNoteBox",
         text = "",
         OnClick = function(self, button) BNB.MinimapClick(button) end,
         OnTooltipShow = function(tooltip)

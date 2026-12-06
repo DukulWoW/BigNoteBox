@@ -13,4 +13,4 @@ authoritative one.
 | LibSharedMedia-3.0 | 12000005 | LGPL v2.1 (stated in `LibSharedMedia-3.0.lua`) |
 | LibSerialize | 7 | MIT, Copyright (c) 2020 Ross Nichols (full text in `LibSerialize.lua`) |
 | LibDeflate | 1.0.2 | zlib License, Copyright 2018-2020 Haoqian He (stated in `LibDeflate.lua`) |
-| LibCustomGlow-1.0 | 25 | No license notice in the file |
+| LibCustomGlow-1.0 | 26 | No license notice in the file |
