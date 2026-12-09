@@ -982,38 +982,53 @@ end
 --------------------------------------------------------------------------------
 -- SAVE CURRENT NOTE
 --------------------------------------------------------------------------------
-function BNB.SaveCurrentNote()
-    if not BNB._dirty then return end
-    local id = BNB._currentNoteID
-    if not id then BNB.Editor.SetDirty(false); return end
-    local note = BNB.GetNote(id)
-    if not note then BNB.Editor.SetDirty(false); return end
+-- What a save reads from editor ed (nil = the active one): its note id, dirty
+-- flag and the title / body boxes. Before any editor is built, the globals.
+local function SaveSource(ed)
+    ed = BNB.Editor.Of(ed)
+    if ed then return ed, ed.noteID, ed.dirty, ed.title, ed.body end
+    return nil, BNB._currentNoteID, BNB._dirty, BNB._editorTitle, BNB._editorBody
+end
 
-    local title = BNB._editorTitle and BNB._editorTitle:GetText() or note.title
-    local body  = BNB._editorBody  and BNB._editorBody:GetText()  or note.body
-
-    if BNB._editorTitle and BNB._editorTitle._showingPlaceholder then title = "" end
-    if BNB._editorBody  and BNB._editorBody._showingPlaceholder  then body  = "" end
+-- The title and body to save from the boxes (placeholders count as empty)
+local function EditorTexts(note, titleEb, bodyEb)
+    local title = titleEb and titleEb:GetText() or note.title
+    local body  = bodyEb  and bodyEb:GetText()  or note.body
+    if titleEb and titleEb._showingPlaceholder then title = "" end
+    if bodyEb  and bodyEb._showingPlaceholder  then body  = "" end
     if title == L["NOTE_TITLE_HINT"] then title = "" end
     if body  == L["NOTE_BODY_HINT"]  then body  = "" end
+    return title, body
+end
+
+-- ed = the editor to save (ALL-547), nil = the active one
+function BNB.SaveCurrentNote(ed)
+    local id, dirty, titleEb, bodyEb
+    ed, id, dirty, titleEb, bodyEb = SaveSource(ed)
+    if not dirty then return end
+    if not id then BNB.Editor.SetDirty(false, ed); return end
+    local note = BNB.GetNote(id)
+    if not note then BNB.Editor.SetDirty(false, ed); return end
+
+    local title, body = EditorTexts(note, titleEb, bodyEb)
 
     -- Block saving a note with no title
     if title == "" then
         BNB:Print("|cffff6666Notes must have a title.|r Please add a title before saving.")
-        if BNB._editorTitle then BNB._editorTitle:SetFocus() end
+        if titleEb then titleEb:SetFocus() end
         return
     end
 
     BNB.UpdateNote(id, { title = title, body = body })
-    BNB.Editor.SetDirty(false)
-    if BNB.UpdateSaveButtonState then BNB.UpdateSaveButtonState() end
+    BNB.Editor.SetDirty(false, ed)
+    if BNB.UpdateSaveButtonState then BNB.UpdateSaveButtonState(ed) end
 
     -- Keep NoteConfig title in sync if open
     if BNB._syncNoteConfigTitle then BNB._syncNoteConfigTitle() end
     -- Refresh any open post-it for this note
     if BNB.Sticky and BNB.Sticky.RefreshNote then BNB.Sticky.RefreshNote(id) end
     -- Rebuild tag strip (save doesn't change tags but keeps it current)
-    if BNB.RefreshTagStrip then BNB.RefreshTagStrip() end
+    if BNB.RefreshTagStrip then BNB.RefreshTagStrip(ed) end
 end
 
 --------------------------------------------------------------------------------
@@ -1032,53 +1047,67 @@ end
 -- not an error here, the text is saved and the stored title kept. BNB._dirty
 -- stays set while the title is empty, so the title guards on note switch and
 -- window close still apply.
-function BNB.SaveCurrentNoteQuiet()
-    if not BNB._dirty then return end
-    local id   = BNB._currentNoteID
+-- ed = the editor to save (ALL-547), nil = the active one
+function BNB.SaveCurrentNoteQuiet(ed)
+    local id, dirty, titleEb, bodyEb
+    ed, id, dirty, titleEb, bodyEb = SaveSource(ed)
+    if not dirty then return end
     local note = id and BNB.GetNote(id)
-    if not note then BNB.Editor.SetDirty(false); return end
+    if not note then BNB.Editor.SetDirty(false, ed); return end
 
-    local title = BNB._editorTitle and BNB._editorTitle:GetText() or note.title
-    local body  = BNB._editorBody  and BNB._editorBody:GetText()  or note.body
-    if BNB._editorTitle and BNB._editorTitle._showingPlaceholder then title = "" end
-    if BNB._editorBody  and BNB._editorBody._showingPlaceholder  then body  = "" end
-    if title == L["NOTE_TITLE_HINT"] then title = "" end
-    if body  == L["NOTE_BODY_HINT"]  then body  = "" end
+    local title, body = EditorTexts(note, titleEb, bodyEb)
 
     local fields = { body = body }
     if title ~= "" then fields.title = title end
     BNB.UpdateNote(id, fields)
-    BNB.Editor.SetDirty(title == "")
-    if BNB.UpdateSaveButtonState then BNB.UpdateSaveButtonState() end
+    BNB.Editor.SetDirty(title == "", ed)
+    if BNB.UpdateSaveButtonState then BNB.UpdateSaveButtonState(ed) end
     if BNB._syncNoteConfigTitle then BNB._syncNoteConfigTitle() end
     -- Live update: keeps the sticky's scroll, unlike RefreshNote
     if BNB.Sticky and BNB.Sticky.RefreshBodyLive then BNB.Sticky.RefreshBodyLive(id) end
 end
 
--- Two BNB.Debounce keys (SUG-03, PERF-04): the idle one moves on every
--- keystroke, the forced one is set once and saves during non-stop typing.
-local AUTO_IDLE, AUTO_FORCED = "autoSaveIdle", "autoSaveForced"
-local function RunAutoSave()
-    BNB.CancelDebounce(AUTO_IDLE)
-    BNB.CancelDebounce(AUTO_FORCED)
-    -- xpcall, not pcall: a failed save must still reach BugSack / scriptErrors,
-    -- or the lost text goes unnoticed (SV-02)
-    if BNB.IsAutoSave() then xpcall(BNB.SaveCurrentNoteQuiet, geterrorhandler()) end
+-- Two BNB.Debounce keys per editor (SUG-03, PERF-04): the idle one moves on
+-- every keystroke, the forced one is set once and saves during non-stop
+-- typing. Each editor saves only itself (ALL-547): its keys and run function
+-- are made once and kept on it (the main editor keeps the old key names).
+local function AutoSaver(ed)
+    local s = ed and ed._autoSave
+    if s then return s end
+    s = { idle = BNB.Editor.Key(ed, "autoSaveIdle"), forced = BNB.Editor.Key(ed, "autoSaveForced") }
+    s.run = function()
+        BNB.CancelDebounce(s.idle)
+        BNB.CancelDebounce(s.forced)
+        -- xpcall, not pcall: a failed save must still reach BugSack / scriptErrors,
+        -- or the lost text goes unnoticed (SV-02)
+        if BNB.IsAutoSave() then
+            xpcall(function() BNB.SaveCurrentNoteQuiet(ed) end, geterrorhandler())
+        end
+    end
+    if ed then ed._autoSave = s end
+    return s
 end
 
 -- Called from BNB.MarkDirty (UI/NoteEditor.lua) on every editor change.
-function BNB.ScheduleAutoSave()
+-- ed = the editor that changed, nil = the active one
+function BNB.ScheduleAutoSave(ed)
     if not BNB.IsAutoSave() then return end
+    local s      = AutoSaver(BNB.Editor.Of(ed))
     local db     = BigNoteBoxDB
     local idle   = (db and db.undoIdleDelay)      or 0.8
     -- The undo slider goes down to 0.5 s (ALL-604); saving stays at 1 s or more
     local forced = math.max(1, (db and db.undoForcedInterval) or BNB.DEFAULTS.undoForcedInterval)
-    BNB.Debounce(AUTO_IDLE, idle, RunAutoSave)
-    if not BNB.DebouncePending(AUTO_FORCED) then BNB.Debounce(AUTO_FORCED, forced, RunAutoSave) end
+    BNB.Debounce(s.idle, idle, s.run)
+    if not BNB.DebouncePending(s.forced) then BNB.Debounce(s.forced, forced, s.run) end
 end
 
+-- Every editor saves on logout (only the globals while none is built)
 BNB.RegisterEvent("PLAYER_LOGOUT", function()
-    xpcall(BNB.SaveCurrentNoteQuiet, geterrorhandler())
+    local all = BNB.Editor.All()
+    if #all == 0 then xpcall(BNB.SaveCurrentNoteQuiet, geterrorhandler()) end
+    for _, ed in ipairs(all) do
+        xpcall(function() BNB.SaveCurrentNoteQuiet(ed) end, geterrorhandler())
+    end
 end)
 
 --------------------------------------------------------------------------------
@@ -1093,19 +1122,111 @@ end)
 BNB.Editor = BNB.Editor or {}
 local Editor = BNB.Editor
 
+--------------------------------------------------------------------------------
+-- EDITOR INSTANCES (ALL-547 S1)
+-- Every note editor is an object: the main window's is instance 1 (made by
+-- BNB.BuildNoteEditor), multi-window mode adds one per note window (S2). An
+-- object holds its note id, dirty flag, view mode, lock and its widgets.
+-- Code inside the editor (UI/NoteEditor.lua, UI/WysiwygBar.lua, the save
+-- functions below) works on its own object, never on the globals: a save or
+-- a timer of one window must never read another window's text. The rest of
+-- the addon keeps reading BNB._currentNoteID / BNB._dirty / BNB._editor*,
+-- which mirror the active (last used) editor. One-window mode has only
+-- instance 1, always active, so everything outside reads what it always did.
+-- Change an object's field with Editor.Put, never by hand: it keeps the
+-- mirror in step. A new mirrored field is one line in MIRROR.
+--------------------------------------------------------------------------------
+local MIRROR = {
+    noteID = "_currentNoteID", dirty = "_dirty",
+    inViewMode = "_editorInViewMode", locked = "_editorLocked",
+    -- Not the pane: BNB.editorPane is the main window's own (ApplySplit lays it out)
+    foot = "_editorFoot", emptyState = "_editorEmptyState",
+    titleBg = "_editorTitleBg", title = "_editorTitle", titleUnderline = "_editorTitleUnderline",
+    richBadge = "_editorRichBadge", langBadge = "_editorLangBadge", tldr = "_editorTldr",
+    noteIcon = "_editorNoteIcon", topRow = "_editorTopRow", statusBar = "_editorStatusBar",
+    timestamp = "_editorTimestamp", tsHover = "_editorTsHover", statsStrip = "_editorStatsStrip",
+    markupWarn = "_editorMarkupWarn", toolbar = "_editorToolbar",
+    refBoxBtn = "_editorRefBoxBtn", tasksBtn = "_editorTasksBtn", sitBtn = "_editorSitBtn",
+    pinBtn = "_editorPinBtn", sendBtn = "_editorSendBtn",
+    tagStrip = "_editorTagStrip", tagStripSep = "_editorTagStripSep",
+    wysiwygBar = "_editorWysiwygBar", markupBar = "_editorMarkupBar",
+    markupPreviewBtn = "_markupPreviewBtn",
+    body = "_editorBody", bodyScroll = "_editorBodyScroll",
+    renderScroll = "_editorRenderScroll", renderFrame = "_editorRenderFrame",
+    richRedraw = "_editorRichRedraw", richTabs = "_editorRichTabs",
+    wyMapBtn = "_wysiwygMapBtn", wyNoteSetBtn = "_wysiwygNoteSetBtn",
+    wyShareBtn = "_wysiwygShareBtn", wyCopyMoveBtn = "_wysiwygCopyMoveBtn",
+    wyAlarmBtn = "_wysiwygAlarmBtn", wyHistoryBtn = "_wysiwygHistoryBtn",
+    wyRestoreBtn = "_wysiwygRestoreBtn",
+}
+local editors, active = {}, nil
+
+-- A new editor. pane = the frame it is built in, host = its window. The
+-- first one takes over whatever the globals already hold (a note selected
+-- before the main window was built).
+function Editor.New(pane, host)
+    local ed = { _editor = true, index = #editors + 1, pane = pane, host = host,
+                 undoTimers = {}, undoForced = {}, tagChips = {},
+                 titleTop = 0, titleLeft = 0, viewModeGen = 0 }
+    if ed.index == 1 then
+        ed.noteID = BNB._currentNoteID
+        ed.dirty  = BNB._dirty == true
+    end
+    editors[ed.index] = ed
+    if not active then Editor.SetActive(ed) end
+    return ed
+end
+
+function Editor.Main()   return editors[1] end
+function Editor.Active() return active end
+function Editor.All()    return editors end   -- for ipairs
+-- ed when it is an editor object, else the active one (nil before any is built).
+-- Lets every editor function take an optional editor as its last argument,
+-- and a stray argument (a script's self) can never pass for one
+function Editor.Of(ed)
+    if type(ed) == "table" and ed._editor then return ed end
+    return active
+end
+-- The editor whose body box is eb, or nil
+function Editor.OfBody(eb)
+    for _, ed in ipairs(editors) do
+        if ed.body == eb then return ed end
+    end
+end
+-- A debounce key or global frame name for ed: the old name for instance 1,
+-- so the main editor's keys and frame names are what they always were
+function Editor.Key(ed, base)
+    if not ed or ed.index == 1 then return base end
+    return base .. ed.index
+end
+
+function Editor.Put(ed, key, value)
+    if ed then ed[key] = value end
+    local g = MIRROR[key]
+    if g and (not ed or ed == active) then BNB[g] = value end
+end
+
+-- ed becomes the editor everything outside it follows
+function Editor.SetActive(ed)
+    if not ed or ed == active then return end
+    active = ed
+    for key, g in pairs(MIRROR) do BNB[g] = ed[key] end
+end
+
 function Editor.CurrentID() return BNB._currentNoteID end
 function Editor.IsDirty()   return BNB._dirty == true end
-function Editor.SetCurrent(id)
-    BNB._currentNoteID = id
+function Editor.SetCurrent(id, ed)
+    ed = Editor.Of(ed)
+    Editor.Put(ed, "noteID", id)
     -- Find and replace belongs to the note it was opened in (ALL-602)
-    if BNB.FindReplace then BNB.FindReplace.NoteChanged(id) end
+    if BNB.FindReplace and (not ed or ed.index == 1) then BNB.FindReplace.NoteChanged(id) end
 end
-function Editor.SetDirty(on)   BNB._dirty = on and true or false end
+function Editor.SetDirty(on, ed) Editor.Put(Editor.Of(ed), "dirty", on and true or false) end
 
 --------------------------------------------------------------------------------
 -- MARK DIRTY
 --------------------------------------------------------------------------------
-function BNB.MarkDirty()
-    Editor.SetDirty(true)
+function BNB.MarkDirty(ed)
+    Editor.SetDirty(true, ed)
 end
 

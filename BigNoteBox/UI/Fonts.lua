@@ -394,23 +394,29 @@ function BNB.ApplyNoteFont(eb, note, withLook, text)
     pcall(eb.SetShadowColor, eb, sh[3], sh[4], sh[5], sh[6])
     if withLook then pcall(eb.SetJustifyH, eb, note and note.textAlign or "LEFT") end
     -- The title row's language shield follows the text (typing too)
-    if eb == BNB._editorBody and BNB.RefreshEditorLangBadge then BNB.RefreshEditorLangBadge(text) end
+    local ed = BNB.Editor.OfBody(eb)   -- an editor's body box (ALL-547)
+    if ed and BNB.RefreshEditorLangBadge then BNB.RefreshEditorLangBadge(text, ed) end
     if eb == BNB._focusEditorBody and BNB.RefreshFocusLangBadge then BNB.RefreshFocusLangBadge(text) end
     BNB.RelayoutEditBox(eb)
 end
 
--- The open note's fonts in the main editor: body through ApplyNoteFont (font,
+-- The open note's fonts in an editor: body through ApplyNoteFont (font,
 -- size, outline, alignment), title in the card's bold file. Every place that
 -- changes a note's font, size, outline or alignment calls this (note load,
--- Note Settings, the global font).
-function BNB.ApplyEditorFonts()
-    local id   = BNB._currentNoteID
+-- Note Settings, the global font). ed = that editor (ALL-547), nil = every
+-- editor, each with its own note.
+local function ApplyFontsTo(ed)
+    local id   = ed.noteID
     local note = id and BNB.GetNote(id)
-    if BNB._editorBody then BNB.ApplyNoteFont(BNB._editorBody, note, true) end
-    if BNB._editorTitle then
+    if ed.body then BNB.ApplyNoteFont(ed.body, note, true) end
+    if ed.title then
         local bold = BNB.ResolveFontDef(note and note.fontOverride).bold
-        pcall(function() BNB._editorTitle:SetFont(bold, BNB.FontPx(bold, 20), "") end)
+        pcall(function() ed.title:SetFont(bold, BNB.FontPx(bold, 20), "") end)
     end
+end
+function BNB.ApplyEditorFonts(ed)
+    if type(ed) == "table" and ed._editor then ApplyFontsTo(ed); return end
+    for _, e in ipairs(BNB.Editor.All()) do ApplyFontsTo(e) end
 end
 
 -- ── Per-font size factor (ALL-60) ─────────────────────────────────────────────

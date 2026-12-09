@@ -1,14 +1,11 @@
 -- BigNoteBox UI/WysiwygBar.lua - Editor WYSIWYG formatting toolbar
--- Split out of NoteEditor.lua (ALL-65.10); built by BNB.BuildNoteEditor.
--- Loads after NoteEditor.lua: the undo timer tables are shared through BNB._EditorKit.
+-- Split out of NoteEditor.lua (ALL-65.10); built by NoteEditor.lua's BuildEditor
+-- for each editor object (ALL-547 S1), whose undo timer tables it uses.
 
 local BNB = BigNoteBox
 local L   = BNB.L
 
 local WYSIWYG_H   = 28   -- height of the WYSIWYG formatting toolbar
-
-local K = BNB._EditorKit
-local _undoTimers, _undoForced = K.undoTimers, K.undoForced
 
 --------------------------------------------------------------------------------
 -- WYSIWYG FORMATTING TOOLBAR
@@ -32,16 +29,48 @@ local WY_SIZE_PRESETS = { 8, 9, 10, 11, 12, 13, 14, 16, 18, 20, 24, 28, 32 }
 -- "more padding between them, and also more padding with the dividers")
 local ICON_GAP, DIV_GAP = 6, 10
 
--- The main editor's context. Focus mode passes its own (ALL-163): body() =
+-- A module switch changed what the right side holds: every editor's bar
+-- lays out again (Focus mode's has no right side)
+function BNB.ApplyWysiwygModuleBtns()
+    for _, ed in ipairs(BNB.Editor.All()) do
+        local bar = ed.wysiwygBar
+        if bar and bar._collapse then bar._collapse() end
+    end
+end
+
+-- Copy/move button visibility. Always shown since ALL-265: Note Settings
+-- lost Note visibility, so this and the right-click menu are the ways to
+-- change a note's character, sidebar on or off. Kept as a function: the
+-- sidebar switch and Sidebar.lua still call it. Every editor's bar.
+function BNB.SyncSidebarWysiwygBtns()
+    local enabled = true
+    for _, ed in ipairs(BNB.Editor.All()) do
+        if ed.wyCopyMoveBtn then ed.wyCopyMoveBtn:SetShown(enabled) end
+    end
+    -- The divider follows the Note History module (ALL-343)
+    BNB.ApplyWysiwygModuleBtns()
+end
+
+-- An editor's context (ALL-547 S1): its own body, undo timer tables, note
+-- id, lock and view mode, from editor object ed (Core/NoteManager.lua; the
+-- main window's is instance 1). Focus mode passes its own (ALL-163): body() =
 -- its edit box, timers() = its undo timer tables, markDirty(), applyFont(note)
 -- = re-apply font and size to its body, writingOnly = the left side only,
 -- ownMenus = BNB.ContextMenu for the pickers (Blizzard menus sit under
--- UIParent, which Focus mode hides).
-local MAIN_CTX = {
-    body      = function() return BNB._editorBody end,
-    timers    = function() return _undoTimers, _undoForced end,
-    markDirty = function() BNB.MarkDirty() end,
-}
+-- UIParent, which Focus mode hides). A context without noteID / locked /
+-- viewMode reads BNB._currentNoteID / _editorLocked / _editorInViewMode
+-- (Focus mode shows the active editor's note).
+local function EditorCtx(ed)
+    return {
+        editor    = ed,
+        body      = function() return ed.body end,
+        timers    = function() return ed.undoTimers, ed.undoForced end,
+        markDirty = function() BNB.MarkDirty(ed) end,
+        noteID    = function() return ed.noteID end,
+        locked    = function() return ed.locked end,
+        viewMode  = function() return ed.inViewMode end,
+    }
+end
 
 -- Every bar's refreshers: the main editor's and Focus mode's show the same
 -- note, so the public refresh calls reach both
@@ -171,10 +200,27 @@ function BNB.BuildTokenMenu(root, insert, middle)
     end, { icon = "note-settings" })
 end
 
+-- ctx = an editor object (that editor's bar; nil = the main window's,
+-- instance 1) or Focus mode's own context
 local function BuildWysiwygBar(parent, tsStrip, ctx)
     local db = BigNoteBoxDB
-    local main = ctx == nil
-    ctx = ctx or MAIN_CTX
+    local Editor = BNB.Editor
+    local ed
+    if ctx == nil then ctx = Editor.Main() end
+    if type(ctx) == "table" and ctx._editor then ed = ctx; ctx = EditorCtx(ed) end
+    -- An editor's bar: the full bar (right side, global names). Focus mode's
+    -- has the writing tools alone
+    local main = ed ~= nil
+    local NoteID = ctx.noteID   or function() return BNB._currentNoteID end
+    local Locked = ctx.locked   or function() return BNB._editorLocked end
+    local InView = ctx.viewMode or function() return BNB._editorInViewMode end
+    -- The editor's own copy of a right-side button (and BNB._wysiwyg*Btn
+    -- while it is the active editor)
+    local function Keep(key, btn) Editor.Put(ed, key, btn) end
+    -- A global frame name: the editor's bars only, the old name for instance 1
+    local function MainName(base) return main and Editor.Key(ed, base) or nil end
+    -- This bar's key among the bars (inserters, replacers, messages)
+    local regKey = main and Editor.Key(ed, "main") or "focus"
     -- Two rows (Focus mode, Dukul 2026-10-30): the writing tools on top, the
     -- font box, A- / A+, size box and bullet list on a row of their own below,
     -- with room for wider boxes
@@ -194,7 +240,7 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
     end
     local function Regen(dd) if not ctx.ownMenus then dd:GenerateMenu() end end
 
-    local bar = CreateFrame("Frame", main and "BigNoteBoxWysiwygBar" or nil, parent)
+    local bar = CreateFrame("Frame", MainName("BigNoteBoxWysiwygBar"), parent)
     bar:SetPoint("TOPLEFT",  tsStrip, "BOTTOMLEFT",  0, -2)
     bar:SetPoint("TOPRIGHT", tsStrip, "BOTTOMRIGHT",  0, -2)
     bar:SetHeight(twoRows and WYSIWYG_H * 2 or WYSIWYG_H)
@@ -280,8 +326,8 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
 
     -- Wire undo
     undoBtn:SetScript("OnClick", function()
-        local id = BNB._currentNoteID
-        if not id or BNB._editorLocked then return end
+        local id = NoteID()
+        if not id or Locked() then return end
         local eb = Body(); if not eb then return end
         local ut, uf = ctx.timers()
         if ut[id] then ut[id]:Cancel(); ut[id] = nil end
@@ -299,8 +345,8 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
 
     -- Wire redo
     redoBtn:SetScript("OnClick", function()
-        local id = BNB._currentNoteID
-        if not id or BNB._editorLocked then return end
+        local id = NoteID()
+        if not id or Locked() then return end
         local eb = Body(); if not eb then return end
         local ut, uf = ctx.timers()
         if ut[id] then ut[id]:Cancel(); ut[id] = nil end
@@ -317,8 +363,8 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
     end)
 
     _undoRefreshers[#_undoRefreshers + 1] = function()
-        local id     = BNB._currentNoteID
-        local locked = BNB._editorLocked
+        local id     = NoteID()
+        local locked = Locked()
         undoBtn:SetIconEnabled(not locked and BNB.UndoCanUndo(id))
         redoBtn:SetIconEnabled(not locked and BNB.UndoCanRedo(id))
     end
@@ -375,7 +421,7 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
 
     -- Helper: get current note's effective font label
     local function GetCurrentFontLabel()
-        local note = BNB._currentNoteID and BNB.GetNote(BNB._currentNoteID)
+        local note = NoteID() and BNB.GetNote(NoteID())
         local fid  = note and BNB.ResolveFontID and BNB.ResolveFontID(note.fontOverride)
         if fid and BNB.GetFontDef then
             local def = BNB.GetFontDef(fid)
@@ -403,7 +449,7 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
     end
 
     local function ApplyFontOverride(fontID)
-        local id = BNB._currentNoteID; if not id then return end
+        local id = NoteID(); if not id then return end
         if fontID == nil then
             BNB.UpdateNote(id, {_clear = {"fontOverride"}})
         else
@@ -423,7 +469,7 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
     local _fontMenuDD  -- reusable invisible DropdownButton
     fontDDBtn:SetScript("OnClick", function()
         if not _fontMenuDD then
-            _fontMenuDD = CreateFrame("DropdownButton", main and "BNBWysiFontDD" or nil, UIParent,
+            _fontMenuDD = CreateFrame("DropdownButton", MainName("BNBWysiFontDD"), UIParent,
                 "WowStyle1DropdownTemplate")
             _fontMenuDD:SetSize(1, 1); _fontMenuDD:SetAlpha(0)
             _fontMenuDD:SetToplevel(true)
@@ -436,7 +482,7 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
             -- An override that cannot be drawn under the active font set
             -- (ALL-14) shows as Default, which is what the note displays.
             local curID = (function()
-                local n = BNB._currentNoteID and BNB.GetNote(BNB._currentNoteID)
+                local n = NoteID() and BNB.GetNote(NoteID())
                 return n and BNB.ResolveFontID(n.fontOverride)
             end)()
             root:CreateRadio(L["NE_FONT_DEFAULT_GLOBAL"],
@@ -445,7 +491,7 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
             -- Bundled fonts (non-LSM) of the active set, plus WoW Default on Latin.
             -- A font that cannot draw the note's Korean / Chinese text is greyed
             -- out, its tooltip says why (ALL-619)
-            local curNote = BNB._currentNoteID and BNB.GetNote(BNB._currentNoteID)
+            local curNote = NoteID() and BNB.GetNote(NoteID())
             for _, def in ipairs(BNB.FONTS or {}) do
                 if not def._isLSM and BNB.ResolveFontID(def.id) == def.id then
                     local fid = def.id; local lbl = def.label
@@ -538,7 +584,7 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
     sizeDDBtn:SetAllPoints()
 
     local function GetCurrentFontSize()
-        local note = BNB._currentNoteID and BNB.GetNote(BNB._currentNoteID)
+        local note = NoteID() and BNB.GetNote(NoteID())
         return (note and note.fontSize) or (BigNoteBoxDB and BigNoteBoxDB.fontSize) or BNB.DEFAULTS.fontSize
     end
 
@@ -548,7 +594,7 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
 
     local function ApplyFontSize(sz)
         sz = math.max(8, math.min(32, math.floor(sz)))
-        local id = BNB._currentNoteID; if not id then return end
+        local id = NoteID(); if not id then return end
         BNB.UpdateNote(id, {fontSize = sz})
         if BNB.SyncNoteConfig  then BNB.SyncNoteConfig(id) end
         if ctx.applyFont then ctx.applyFont(BNB.GetNote(id)) end
@@ -567,7 +613,7 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
     local _sizeMenuDD
     sizeDDBtn:SetScript("OnClick", function()
         if not _sizeMenuDD then
-            _sizeMenuDD = CreateFrame("DropdownButton", main and "BNBWysiSizeDD" or nil, UIParent,
+            _sizeMenuDD = CreateFrame("DropdownButton", MainName("BNBWysiSizeDD"), UIParent,
                 "WowStyle1DropdownTemplate")
             _sizeMenuDD:SetSize(1, 1); _sizeMenuDD:SetAlpha(0)
             _sizeMenuDD:SetToplevel(true)
@@ -614,8 +660,8 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
     bulletBtn:SetIconEnabled(true)
     bulletBtn:SetScript("OnClick", function()
         local eb = Body()
-        if not eb or BNB._editorLocked then return end
-        local id = BNB._currentNoteID; if not id then return end
+        if not eb or Locked() then return end
+        local id = NoteID(); if not id then return end
         local text   = eb:GetText() or ""
         local cursor = eb:GetCursorPosition() or 0
         -- Find the byte index of the start of the current line
@@ -649,8 +695,8 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
     -- itself one undo step back, as when typed (ALL-481 S2, Dukul: "Agree")
     local function InsertAtCursor(snippet, back, value, atEnd)
         local eb = Body()
-        if not eb or BNB._editorLocked or not eb:IsVisible() then return end
-        local id = BNB._currentNoteID; if not id then return end
+        if not eb or Locked() or not eb:IsVisible() then return end
+        local id = NoteID(); if not id then return end
         local text   = eb:GetText() or ""
         local cursor = eb:GetCursorPosition() or 0
         if atEnd then
@@ -683,11 +729,11 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
     -- Main editor in rich View mode has no cursor: switch to Edit and put the
     -- snippet at the end (Dukul, 2026-10-11)
     local function InsertSnippet(snippet, back, value, atEnd)
-        if main and BNB._editorInViewMode and BNB.AM_EnterEditMode then
-            BNB.AM_EnterEditMode()
+        if main and InView() and BNB.AM_EnterEditMode then
+            BNB.AM_EnterEditMode(ed)
             C_Timer.After(0, function()
                 local eb = Body()
-                if not eb or BNB._editorInViewMode then return end
+                if not eb or InView() then return end
                 eb:SetCursorPosition(#(eb:GetText() or ""))
                 InsertAtCursor(snippet, back, value, atEnd)
             end)
@@ -695,13 +741,13 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
         end
         InsertAtCursor(snippet, back, value, atEnd)
     end
-    _inserters[main and "main" or "focus"] = InsertSnippet
+    _inserters[regKey] = InsertSnippet
 
     -- BNB.ReplaceInEditor for this bar's body: the same undo point as an insert
     local function ReplaceRange(first, last, new, noFocus)
         local eb = Body()
-        if not eb or BNB._editorLocked or not eb:IsVisible() then return false end
-        local id = BNB._currentNoteID; if not id then return false end
+        if not eb or Locked() or not eb:IsVisible() then return false end
+        local id = NoteID(); if not id then return false end
         local text = eb:GetText() or ""
         if first < 1 or last > #text or last < first - 1 then return false end
         local cursor = eb:GetCursorPosition() or 0
@@ -720,7 +766,7 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
         ctx.markDirty()
         return true
     end
-    _replacers[main and "main" or "focus"] = { body = Body, fn = ReplaceRange }
+    _replacers[regKey] = { body = Body, fn = ReplaceRange }
 
     -- Note tokens (ALL-481 S2, Dukul's tb-syntax art): a menu of every token
     -- by kind; hover tells what it does, how it is written and what it gives
@@ -735,7 +781,7 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
     tokenBtn._cmToggle = true
     tokenBtn:SetScript("OnClick", function(self)
         local CM = BNB.ContextMenu
-        if not (CM and BNB.Tokens and Body() and BNB._currentNoteID) or BNB._editorLocked then return end
+        if not (CM and BNB.Tokens and Body() and NoteID()) or Locked() then return end
         if CM.IsOpen() then CM.Close(); return end
         CM.Open(self, function(root)
             root:CreateTitle(L["TOKEN_MENU_TITLE"])
@@ -759,10 +805,10 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
     refBtn:SetMotionScriptsWhileDisabled(true)
     local _refMenuDD
     refBtn:SetScript("OnClick", function(self)
-        local list = BNB.RefBoxEntries and BNB.RefBoxEntries(BNB._currentNoteID) or {}
-        if #list == 0 or not Body() or BNB._editorLocked then return end
+        local list = BNB.RefBoxEntries and BNB.RefBoxEntries(NoteID()) or {}
+        if #list == 0 or not Body() or Locked() then return end
         if not _refMenuDD then
-            _refMenuDD = CreateFrame("DropdownButton", main and "BNBWysiRefBoxDD" or nil, UIParent,
+            _refMenuDD = CreateFrame("DropdownButton", MainName("BNBWysiRefBoxDD"), UIParent,
                 "WowStyle1DropdownTemplate")
             _refMenuDD:SetSize(1, 1); _refMenuDD:SetAlpha(0)
             _refMenuDD:SetToplevel(true)
@@ -799,22 +845,22 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
         refBtn:SetShown(on)
         stampBtn:ClearAllPoints()
         stampBtn:SetPoint("LEFT", on and refBtn or tokenBtn, "RIGHT", ICON_GAP, 0)
-        local note = on and BNB._currentNoteID and BNB.GetNote(BNB._currentNoteID)
+        local note = on and NoteID() and BNB.GetNote(NoteID())
         refBtn:SetIconEnabled(note and note.attachments and #note.attachments > 0 or false)
         if bar._collapse then bar._collapse() end   -- the left side changed width
     end
     _refRefreshers[#_refRefreshers + 1] = RefreshRefBtn
     _fontRefreshers[#_fontRefreshers + 1] = RefreshRefBtn   -- note switch
-    BNB.RegisterMessage(main and "WyRefBtnMain" or "WyRefBtnFocus", "NoteChanged", function(_, id)
-        if id == BNB._currentNoteID then RefreshRefBtn() end
+    BNB.RegisterMessage(main and Editor.Key(ed, "WyRefBtnMain") or "WyRefBtnFocus", "NoteChanged", function(_, id)
+        if id == NoteID() then RefreshRefBtn() end
     end)
     bar:HookScript("OnShow", RefreshRefBtn)
     RefreshRefBtn()
     local _stampMenuDD
     stampBtn:SetScript("OnClick", function(self)
-        if not (Body() and BNB._currentNoteID) or BNB._editorLocked then return end
+        if not (Body() and NoteID()) or Locked() then return end
         if not _stampMenuDD then
-            _stampMenuDD = CreateFrame("DropdownButton", main and "BNBWysiStampDD" or nil, UIParent,
+            _stampMenuDD = CreateFrame("DropdownButton", MainName("BNBWysiStampDD"), UIParent,
                 "WowStyle1DropdownTemplate")
             _stampMenuDD:SetSize(1, 1); _stampMenuDD:SetAlpha(0)
             _stampMenuDD:SetToplevel(true)
@@ -860,7 +906,7 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
     wayBtn:SetIconEnabled(true)
     TipWithBody(wayBtn, "NE_INSERT_WAY_TIP", "NE_INSERT_WAY_BODY")
     wayBtn:SetScript("OnClick", function(self)
-        if not (Body() and BNB._currentNoteID) or BNB._editorLocked then return end
+        if not (Body() and NoteID()) or Locked() then return end
         if BNB.ToggleWaypointLinkPopup then BNB.ToggleWaypointLinkPopup(self, InsertSnippet) end
     end)
 
@@ -869,12 +915,12 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
     linkBtn:SetIconEnabled(true)
     TipWithBody(linkBtn, "NE_INSERT_NOTELINK_TIP", "NE_INSERT_NOTELINK_BODY")
     linkBtn:SetScript("OnClick", function(self)
-        if not (Body() and BNB._currentNoteID) or BNB._editorLocked then return end
+        if not (Body() and NoteID()) or Locked() then return end
         local NL = BNB.NoteLinks
         if not (NL and BNB.ToggleNotePicker) then return end
         BNB.ToggleNotePicker(self, {
             onPick      = function(id) InsertSnippet(NL.NoteLink(id)) end,
-            exclude     = BNB._currentNoteID,
+            exclude     = NoteID(),
             placeholder = L["NOTELINK_PICK_PH"],
             -- The BigNoteBox list: a link that opens a Settings page, a
             -- window or a help topic (ALL-513, Features/UILinks.lua)
@@ -897,7 +943,7 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
         spellBtn:SetScript("OnClick", function()
             local SP = BNB.Spell
             local eb = Body()
-            if not (SP and eb and BNB._currentNoteID) then return end
+            if not (SP and eb and NoteID()) then return end
             SP.CheckAndReport(eb)
         end)
         -- Correct spelling (ALL-559, Dukul 2026-10-25; Dukul's tb-spell-correct
@@ -909,7 +955,7 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
         TipWithBody(correctBtn, "NE_SPELL_CORRECT_TIP", "NE_SPELL_CORRECT_BODY")
         correctBtn:SetScript("OnClick", function()
             local eb = Body()
-            if BNB.SpellCorrect and eb and BNB._currentNoteID then BNB.SpellCorrect.Open(nil, eb) end
+            if BNB.SpellCorrect and eb and NoteID() then BNB.SpellCorrect.Open(nil, eb) end
         end)
         -- Add to dictionary (ALL-559 stage 2, Dukul's tb-dictionary art): a
         -- popup asks first, with the marked word at the text cursor filled in
@@ -920,9 +966,9 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
         TipWithBody(dictBtn, "NE_SPELL_ADD_TIP", "NE_SPELL_ADD_BODY")
         dictBtn:SetScript("OnClick", function()
             local SP = BNB.Spell
-            if not (SP and BNB._currentNoteID) then return end
+            if not (SP and NoteID()) then return end
             local eb = Body()
-            local word = eb and not (main and BNB._editorInViewMode) and SP.WordAtCursor(eb)
+            local word = eb and not (main and InView()) and SP.WordAtCursor(eb)
             SP.AskAddWord(word)
         end)
         -- The note's spelling language (Dukul, 2026-11-01, his tb-language
@@ -936,14 +982,14 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
             local SP = BNB.Spell
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
             GameTooltip:AddLine(L["NE_SPELL_LANG_TIP"], 1, 1, 1)
-            if SP and BNB._currentNoteID then
-                GameTooltip:AddLine(SP.LangName(SP.Lang(BNB._currentNoteID)), 0.4, 0.85, 0.4)
+            if SP and NoteID() then
+                GameTooltip:AddLine(SP.LangName(SP.Lang(NoteID())), 0.4, 0.85, 0.4)
             end
             GameTooltip:AddLine(L["SPELL_MENU_LANG_TIP"], 0.7, 0.7, 0.7, true)
             GameTooltip:Show()
         end)
         langBtn:SetScript("OnClick", function(self)
-            local CM, SP, id = BNB.ContextMenu, BNB.Spell, BNB._currentNoteID
+            local CM, SP, id = BNB.ContextMenu, BNB.Spell, NoteID()
             if not (CM and SP and SP.AddLanguageRows and id) or tostring(id):find("^sys%-") then return end
             if CM.IsOpen() then CM.Close(); return end
             CM.Open(self, function(root)
@@ -966,7 +1012,7 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
     local findKind = main and "main" or "focus"
     local function OpenFind(toggle)
         local eb = Body()
-        if not (BNB.FindReplace and eb and BNB._currentNoteID) then return end
+        if not (BNB.FindReplace and eb and NoteID()) then return end
         local FRx = BNB.FindReplace
         if toggle then FRx.Toggle(findKind, eb, parent) else FRx.Open(findKind, eb, parent) end
     end
@@ -1008,7 +1054,7 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
     -- tb-notemap: waypoint at note creation coords (rightmost)
     local mapBtn = WyBtn("tb-notemap", L["NE_WP_OPEN_TIP_TITLE"])
     mapBtn:SetScript("OnEnter", function(self)
-        local note = BNB._currentNoteID and BNB.GetNote(BNB._currentNoteID)
+        local note = NoteID() and BNB.GetNote(NoteID())
         if not note or not note.coordX then return end
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:AddLine(L["NE_WP_OPEN_TIP_TITLE"], 1, 1, 1)
@@ -1021,7 +1067,7 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
     end)
     mapBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
     mapBtn:SetScript("OnClick", function()
-        local note = BNB._currentNoteID and BNB.GetNote(BNB._currentNoteID)
+        local note = NoteID() and BNB.GetNote(NoteID())
         if not note or not note.coordX or not note.coordMapID then return end
         local mapID = note.coordMapID
         local x, y = note.coordX / 100, note.coordY / 100
@@ -1053,17 +1099,17 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
         end
         if OpenWorldMap then pcall(function() OpenWorldMap(mapID) end) end
     end)
-    BNB._wysiwygMapBtn = mapBtn
+    Keep("wyMapBtn", mapBtn)
 
     -- Note settings for the open note (ALL-538, Dukul 2026-10-21: the explorer
     -- view has no list to right-click)
     local noteSetBtn = WyBtn("tb-notesettings", L["NE_NOTE_SETTINGS_TIP"])
     noteSetBtn:SetIconEnabled(true)
     noteSetBtn:SetScript("OnClick", function()
-        local id = BNB._currentNoteID
+        local id = NoteID()
         if id and BNB.OpenNoteConfig then BNB.OpenNoteConfig(id) end
     end)
-    BNB._wysiwygNoteSetBtn = noteSetBtn
+    Keep("wyNoteSetBtn", noteSetBtn)
 
     -- Divider: share | waypoint
     shareDiv = bar:CreateTexture(nil, "ARTWORK")
@@ -1080,23 +1126,23 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
     -- tb-share (left of divider)
     local shareBtn = WyBtn("tb-share", L["NE_SHARE_NOTE_TIP"])
     shareBtn:SetScript("OnClick", function()
-        local id = BNB._currentNoteID
+        local id = NoteID()
         if id and BNB.OpenShareWindow then BNB.OpenShareWindow(id) end
     end)
     shareBtn:SetIconEnabled(false)
-    BNB._wysiwygShareBtn = shareBtn
+    Keep("wyShareBtn", shareBtn)
     -- tb-copymove (left of share button)
     local copyMoveBtn = WyBtn("tb-copymove", L["NE_COPY_MOVE_TIP"])
     copyMoveBtn:SetScript("OnClick", function()
-        local id = BNB._currentNoteID
+        local id = NoteID()
         if id and BNB.OpenCopyMovePopup then BNB.OpenCopyMovePopup(id) end
     end)
-    BNB._wysiwygCopyMoveBtn = copyMoveBtn
+    Keep("wyCopyMoveBtn", copyMoveBtn)
 
     -- tb-alarm (left of copy/move)
     local alarmBtn = WyBtn("tb-alarm", L["STICKY_SET_ALARM_TIP"])
     alarmBtn:SetScript("OnClick", function()
-        local id = BNB._currentNoteID
+        local id = NoteID()
         if not id then return end
         if BNB.AlarmWindow then
             if BNB.AlarmWindow.IsOpen and BNB.AlarmWindow.IsOpen()
@@ -1109,7 +1155,7 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
             end
         end
     end)
-    BNB._wysiwygAlarmBtn = alarmBtn
+    Keep("wyAlarmBtn", alarmBtn)
 
     -- Divider: history | alarm
     cmDiv = bar:CreateTexture(nil, "ARTWORK")
@@ -1126,17 +1172,17 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
     -- tb-history (left of divider)
     local histBtn = WyBtn("tb-history", L["HISTORY_VIEW_BTN_TIP"])
     histBtn:SetScript("OnClick", function()
-        local id = BNB._currentNoteID
+        local id = NoteID()
         if id and BNB.ToggleNoteHistoryPanel then BNB.ToggleNoteHistoryPanel(id) end
     end)
     histBtn:SetIconEnabled(false)
-    BNB._wysiwygHistoryBtn = histBtn
+    Keep("wyHistoryBtn", histBtn)
 
     -- tb-restore (left of history)
     local restoreBtn = WyBtn("tb-restore", L["HISTORY_RESTORE_BTN_TIP"])
     restoreBtn:SetScript("OnClick", function()
-        local id = BNB._currentNoteID; if not id then return end
-        if BNB._dirty and BNB.SaveCurrentNote then BNB.SaveCurrentNote() end
+        local id = NoteID(); if not id then return end
+        if ed.dirty and BNB.SaveCurrentNote then BNB.SaveCurrentNote(ed) end
         local slots = BNB.HistoryGetSlots(id)
         if slots.manual then
             BNB.ConfirmReplaceRestorePoint(id)   -- UI/NoteContextMenu.lua
@@ -1145,7 +1191,7 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
             BNB:Print(L["HISTORY_MANUAL_SAVED"])
         end
     end)
-    BNB._wysiwygRestoreBtn = restoreBtn
+    Keep("wyRestoreBtn", restoreBtn)
 
     -- Overflow menu (Dukul, 2026-10-17, ALL-487: "the right side icons in the
     -- wysiwyg row are always gone" at the default size). Dukul's tb-overflow
@@ -1241,11 +1287,6 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
         end)
     end)
 
-    -- A module switch changed what the right side holds
-    function BNB.ApplyWysiwygModuleBtns()
-        if bar._collapse then bar._collapse() end
-    end
-
     end   -- main (right side)
 
     -- ── Public refresh callbacks ──────────────────────────────────────────────
@@ -1259,30 +1300,16 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
         decBtn:SetIconEnabled(sz > 8)
         incBtn:SetIconEnabled(sz < 32)
         -- Highlight alarm button when current note has an active alarm
-        if main and BNB._wysiwygAlarmBtn then
-            local id    = BNB._currentNoteID
+        if main and ed.wyAlarmBtn then
+            local id    = NoteID()
             local note  = id and BNB.GetNote and BNB.GetNote(id)
             local alarm = note and note.alarm
             local hasAlarm = alarm ~= nil and not alarm.fired
-            BNB._wysiwygAlarmBtn:SetIconEnabled(hasAlarm)
+            ed.wyAlarmBtn:SetIconEnabled(hasAlarm)
         end
     end
 
-    if main then
-    -- Copy/move button visibility. Always shown since ALL-265: Note Settings
-    -- lost Note visibility, so this and the right-click menu are the ways to
-    -- change a note's character, sidebar on or off. Kept as a function: the
-    -- sidebar switch and Sidebar.lua still call it.
-    function BNB.SyncSidebarWysiwygBtns()
-        local enabled = true
-        if BNB._wysiwygCopyMoveBtn then BNB._wysiwygCopyMoveBtn:SetShown(enabled) end
-        -- The divider follows the Note History module (ALL-343)
-        if BNB.ApplyWysiwygModuleBtns then BNB.ApplyWysiwygModuleBtns() end
-    end
-    BNB.SyncSidebarWysiwygBtns()
-
-
-    end   -- main (sidebar sync, restore popup)
+    if main then BNB.SyncSidebarWysiwygBtns() end
 
     -- ── Collapse on a narrow window (Dukul, 2026-10-11) ───────────────────────
     -- At the smallest widths the two sides ran into each other. In order, until
@@ -1333,7 +1360,8 @@ local function BuildWysiwygBar(parent, tsStrip, ctx)
         fontDDBg:Hide(); Chain()
         Fits()
     end
-    bar._collapse = function() BNB.Debounce(main and "wyCollapseMain" or "wyCollapseFocus", 0, Collapse) end
+    local collapseKey = main and Editor.Key(ed, "wyCollapseMain") or "wyCollapseFocus"
+    bar._collapse = function() BNB.Debounce(collapseKey, 0, Collapse) end
     bar:HookScript("OnSizeChanged", bar._collapse)
     bar:HookScript("OnShow", bar._collapse)
     spellSync()

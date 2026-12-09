@@ -18,19 +18,34 @@ local TAG_STRIP_H = CHIP_ROW_H  -- kept for legacy references; strip grows dynam
 -- note's Note view, the welcome page), so the action bar and its rule take
 -- the status bar's room instead of leaving a gap (Dukul, 2026-10-26). It
 -- follows the status bar's own Show / Hide (hooks in BuildTitleField)
-local function Foot(parent)
-    local foot = BNB._editorFoot
+-- Editor objects (ALL-547 S1, Core/NoteManager.lua): every function here
+-- works on one editor, ed; the public ones take it as an optional last
+-- argument (nil = the active editor, Editor.Of). Its widgets and state are
+-- ed.<field>, written through Put so the BNB._editor* globals that the rest
+-- of the addon reads follow the active editor. Never read those globals in
+-- this file: a second editor would get the first one's widgets.
+local Editor = BNB.Editor
+local Put    = Editor.Put
+local function Ed(ed) return Editor.Of(ed) end
+local function IsEd(ed) return type(ed) == "table" and ed._editor == true end
+-- Calls fn(ed) for every editor (a setting or a message that concerns them all)
+local function EachEditor(fn, ...)
+    for _, ed in ipairs(Editor.All()) do fn(ed, ...) end
+end
+
+local function Foot(ed, parent)
+    local foot = ed.foot
     if not foot then
         foot = CreateFrame("Frame", nil, parent)
         foot:SetHeight(1)
         foot:SetPoint("BOTTOMLEFT",  parent, "BOTTOMLEFT",  0, 0)
         foot:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
-        BNB._editorFoot = foot
+        Put(ed, "foot", foot)
     end
     return foot
 end
-local function SetFootDown(down)
-    local foot = BNB._editorFoot
+local function SetFootDown(ed, down)
+    local foot = ed.foot
     if not foot or foot._down == down then return end
     foot._down = down
     local parent = foot:GetParent()
@@ -40,15 +55,10 @@ local function SetFootDown(down)
     foot:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, y)
 end
 
-local saveBtn  -- forward ref
-
--- Debounce timers for undo snapshots, keyed by noteID
-local _undoTimers  = {}
--- Forced-interval timers — fire every 3s regardless of typing speed
-local _undoForced  = {}
--- Shared with UI/WysiwygBar.lua (undo/redo cancel pending snapshots). Both tables
--- keep their identity: clear entries, never reassign the locals.
-BNB._EditorKit = { undoTimers = _undoTimers, undoForced = _undoForced }
+-- Each editor keeps its own undo snapshot timers, keyed by noteID:
+-- ed.undoTimers (idle debounce) and ed.undoForced (forced interval). The
+-- formatting toolbar reaches them through its context (UI/WysiwygBar.lua).
+-- Both tables keep their identity: clear entries, never reassign them.
 
 --------------------------------------------------------------------------------
 -- LOCK HELPERS
@@ -102,28 +112,32 @@ local function RefreshFocusButton()
 end
 BNB.RefreshFocusButton = RefreshFocusButton
 
-function BNB.UpdateSaveButtonState()
+function BNB.UpdateSaveButtonState(ed)
+    ed = Ed(ed)
+    local saveBtn = ed and ed.saveBtn
     if not saveBtn then return end
-    local enabled = BNB._dirty == true
+    local enabled = ed.dirty == true
     saveBtn._showsDirty = enabled   -- MarkDirty skips the update while true
     saveBtn:SetEnabled(enabled)
     saveBtn:SetAlpha(enabled and 1.0 or BNB.DimAlpha(0.4))
     if saveBtn._tx then saveBtn._tx:SetDesaturated(not enabled) end
     -- Keep focus button in sync: disabled with no note or a locked note
-    local hasNote = BNB._currentNoteID ~= nil
+    local hasNote = ed.noteID ~= nil
     RefreshFocusButton()
     -- Share button: enabled whenever a note is selected
-    if BNB._wysiwygShareBtn then
-        BNB._wysiwygShareBtn:SetIconEnabled(hasNote)
+    if ed.wyShareBtn then
+        ed.wyShareBtn:SetIconEnabled(hasNote)
     end
 end
 
-BNB.MarkDirty = function()
-    BNB.Editor.SetDirty(true)
+-- ed = the editor that changed (nil = the active one)
+BNB.MarkDirty = function(ed)
+    ed = Ed(ed)
+    BNB.Editor.SetDirty(true, ed)
     -- Runs on every keystroke: the buttons only change when the Save button
     -- does not show the note as changed yet (PERF-04)
-    if not (saveBtn and saveBtn._showsDirty) then BNB.UpdateSaveButtonState() end
-    if BNB.ScheduleAutoSave then BNB.ScheduleAutoSave() end   -- ALL-52
+    if not (ed and ed.saveBtn and ed.saveBtn._showsDirty) then BNB.UpdateSaveButtonState(ed) end
+    if BNB.ScheduleAutoSave then BNB.ScheduleAutoSave(ed) end   -- ALL-52
     BNB.SendMessage("EditorDirty")   -- the rich preview follows (RichPreview.lua)
 end
 
@@ -138,22 +152,22 @@ end
 -- Init.lua). Set by BuildToolbar, once the settings are loaded.
 local AB_GROW     = 0
 local SAVE_SLOT_W = 32
-function BNB.ApplySaveMode()
-    local bar = BNB._editorToolbar
+local function ApplySaveModeTo(ed)
+    local bar, saveBtn = ed.toolbar, ed.saveBtn
     if not (bar and saveBtn) then return end
     local auto = BNB.IsAutoSave and BNB.IsAutoSave()
     saveBtn:SetShown(not auto)
     local hidden = {}   -- module buttons switched off, each closing its slot
-    local rb    = BNB._editorRefBoxBtn
+    local rb    = ed.refBoxBtn
     local rbOff = BigNoteBoxDB and BigNoteBoxDB.referenceBoxEnabled == false
     if rb then rb:SetShown(not rbOff); if rbOff then hidden[#hidden + 1] = rb end end
-    local tb    = BNB._editorTasksBtn
+    local tb    = ed.tasksBtn
     local tbOff = BNB.TasksEnabled and not BNB.TasksEnabled()
     if tb then tb:SetShown(not tbOff); if tbOff then hidden[#hidden + 1] = tb end end
-    local pb    = BNB._editorPinBtn   -- Sticky Notes module off (ALL-343, ALL-458)
+    local pb    = ed.pinBtn   -- Sticky Notes module off (ALL-343, ALL-458)
     local pbOff = not BNB.StickiesEnabled()
     if pb then pb:SetShown(not pbOff); if pbOff then hidden[#hidden + 1] = pb end end
-    local sb    = BNB._editorSitBtn   -- Situations module off (ALL-538)
+    local sb    = ed.sitBtn   -- Situations module off (ALL-538)
     local sbOff = BNB.SituationsEnabled and not BNB.SituationsEnabled()
     if sb then sb:SetShown(not sbOff); if sbOff then hidden[#hidden + 1] = sb end end
     for _, c in ipairs({ bar:GetChildren() }) do
@@ -166,6 +180,10 @@ function BNB.ApplySaveMode()
             c:SetPoint("LEFT", bar, "LEFT", c._baseX - shift, 0)
         end
     end
+end
+-- A setting or module switch: every editor's action bar (ed = only that one)
+function BNB.ApplySaveMode(ed)
+    if IsEd(ed) then ApplySaveModeTo(ed) else EachEditor(ApplySaveModeTo) end
 end
 
 --------------------------------------------------------------------------------
@@ -248,16 +266,16 @@ end
 --------------------------------------------------------------------------------
 local RICH_BADGE_SIZE = 22
 local TITLE_H, TLDR_LINE_H = 36, 18  -- the title box; what the tl;dr line above it adds (ALL-372)
--- Where the title sits in its box: under the tl;dr line while that shows
-local titleTop = 0
--- How far the title and tl;dr move right for the note icon (explorer view only)
-local titleLeft = 0
+-- Per editor: ed.titleTop = where the title sits in its box (under the tl;dr
+-- line while that shows), ed.titleLeft = how far the title and tl;dr move
+-- right for the note icon (explorer view only)
 
 -- The title, the rich badge and the language shield, under the tl;dr line
 -- when it shows. The shield sits left of the rich badge (ALL-619)
-local function PlaceTitle(rich)
-    local eb, badge, lang = BNB._editorTitle, BNB._editorRichBadge, BNB._editorLangBadge
+local function PlaceTitle(ed, rich)
+    local eb, badge, lang = ed.title, ed.richBadge, ed.langBadge
     if not eb then return end
+    local titleTop, titleLeft = ed.titleTop, ed.titleLeft
     local bg = eb:GetParent()
     if rich == nil then rich = badge and badge:IsShown() end
     local langShown = lang and lang:IsShown()
@@ -268,7 +286,7 @@ local function PlaceTitle(rich)
     eb:SetPoint("TOPLEFT",  bg, "TOPLEFT",  6 + titleLeft, titleTop)
     eb:SetPoint("TOPRIGHT", bg, "TOPRIGHT", right, titleTop)
     if bg._focusBox then bg._focusBox:SetPoint("TOPLEFT", bg, "TOPLEFT", titleLeft, titleTop) end
-    local line = BNB._editorTldr
+    local line = ed.tldr
     if line then
         line:SetPoint("TOPLEFT", bg, "TOPLEFT", 8 + titleLeft, -1)
         if line._combo then line._combo:SetPoint("TOPLEFT", bg, "TOPLEFT", 4 + titleLeft, 0) end
@@ -290,13 +308,14 @@ end
 local LANG_SHIELD = { ko = "shield-ko", cn = "shield-cn", ja = "shield-ja", ua = "shield-ua", gr = "shield-gr" }
 -- No script shield: the note's spelling language when it is not the
 -- game's own (BNB.Spell.TitleShield, Dukul 2026-11-01); code "spell:frFR"
-function BNB.RefreshEditorLangBadge(text)
-    local lang = BNB._editorLangBadge
+function BNB.RefreshEditorLangBadge(text, ed)
+    ed = Ed(ed)
+    local lang = ed and ed.langBadge
     if not lang then return end
     local code = BNB.TextShield and BNB.TextShield(text)
     local file = code and LANG_SHIELD[code]
     if not code and BNB.Spell and BNB.Spell.TitleShield then
-        local sl, sf = BNB.Spell.TitleShield(BNB._currentNoteID)
+        local sl, sf = BNB.Spell.TitleShield(ed.noteID)
         if sl then code, file = "spell:" .. sl, sf end
     end
     local was = lang._code
@@ -305,28 +324,31 @@ function BNB.RefreshEditorLangBadge(text)
         lang._tx:SetTexture("Interface\\AddOns\\BigNoteBox\\Assets\\Flags\\" .. file)
     end
     lang:SetShown(code ~= nil)
-    if was ~= code then PlaceTitle() end
+    if was ~= code then PlaceTitle(ed) end
 end
 
 -- Shows the rich badge for a rich note and moves the title's right edge
 -- clear of it. Run by LoadNoteInEditor, which every rich/plain switch calls.
-local function RefreshRichBadge(note)
-    local badge, eb = BNB._editorRichBadge, BNB._editorTitle
+local function RefreshRichBadge(ed, note)
+    local badge, eb = ed.richBadge, ed.title
     if not (badge and eb) then return end
     local rich = BNB.AdvancedMode.IsRich(note)   -- false while Rich Notes is off (ALL-343)
     badge:SetShown(rich)
-    BNB.RefreshEditorLangBadge(note and note.body)
+    BNB.RefreshEditorLangBadge(note and note.body, ed)
     -- The title's own right edge (TOPRIGHT): a BOTTOMRIGHT point added on top
     -- of it left the title box over the badge, so a hover or click went to
     -- the title, never the badge's tooltip (ALL-452)
-    PlaceTitle(rich)
+    PlaceTitle(ed, rich)
 end
 
 -- The status bar's hover tooltip: the open note's full dates, zone and
--- coords. One for the editor and Focus mode (both show BNB._currentNoteID),
--- set as an OnEnter script: owner = the hover frame.
-function BNB.ShowNoteStatusTip(owner)
-    local note = BNB._currentNoteID and BNB.GetNote(BNB._currentNoteID)
+-- coords. One for the editor and Focus mode, set as an OnEnter script:
+-- owner = the hover frame. id = the note (an editor passes its own; Focus
+-- mode sets this as the script itself, so its second argument is OnEnter's
+-- motion flag: anything not a string = BNB._currentNoteID, Focus mode's note).
+function BNB.ShowNoteStatusTip(owner, id)
+    if type(id) ~= "string" then id = BNB._currentNoteID end
+    local note = id and BNB.GetNote(id)
     if not note then return end
     local db    = BigNoteBoxDB
     local use24 = db == nil or db.use24Hour ~= false
@@ -358,39 +380,12 @@ function BNB.ShowNoteStatusTip(owner)
     GameTooltip:Show()
 end
 
-local function BuildTitleField(parent)
-    local bg = BNB.CreateBackdropFrame("Frame", nil, parent)
-    bg:SetPoint("TOPLEFT",  parent, "TOPLEFT",  PAD,  -PAD)
-    bg:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -PAD, -PAD)
-    bg:SetHeight(TITLE_H)
-    BNB.SetBackdrop(bg, 0.06, 0.06, 0.09, 0, 0.30, 0.30, 0.32, 0)
-    -- The frame drawn while the title is edited: the title's own part of bg,
-    -- under the tl;dr line (it framed the tl;dr too, 2026-10-18). PlaceTitle
-    -- moves its top with the title.
-    local fb = BNB.CreateBackdropFrame("Frame", nil, bg)
-    fb:SetPoint("TOPLEFT", bg, "TOPLEFT", 0, 0)
-    fb:SetPoint("BOTTOMRIGHT", bg, "BOTTOMRIGHT", 0, 0)
-    BNB.SetBackdrop(fb, 0.06, 0.06, 0.09, 0, 0.30, 0.30, 0.32, 0)
-    bg._focusBox = fb
+-- The title row's pieces, built by BuildTitleField below (split out of it
+-- under the long-function rule, ALL-547 S1). Each takes the editor it
+-- belongs to; bg = the title box, eb = the title edit box.
 
-    -- The box keeps the title's height; the tl;dr line makes bg taller above it
-    local eb = CreateFrame("EditBox", nil, bg)
-    eb:SetFrameLevel(fb:GetFrameLevel() + 1)
-    eb:SetPoint("TOPLEFT",  bg, "TOPLEFT",  6, 0)
-    eb:SetPoint("TOPRIGHT", bg, "TOPRIGHT", -6, 0)
-    eb:SetHeight(TITLE_H)
-    local boldPath = BNB.GetBoldFont and BNB.GetBoldFont()
-    if boldPath then
-        pcall(function() eb:SetFont(boldPath, BNB.FontPx(boldPath, 20), "") end)
-    else
-        local font, _, flags = GameFontNormalHuge:GetFont()
-        if font then eb:SetFont(font, 20, flags or "")
-        else eb:SetFontObject("BNBFontNormalLarge") end
-    end
-    eb:SetAutoFocus(false)
-    eb:SetMaxLetters(200)
-    eb:SetTextInsets(2, 2, 2, 2)
-
+-- The rich badge and the language shield at the title's right end
+local function BuildTitleBadges(ed, bg, eb)
     -- Rich-note badge at the right end of the title, the icon Oracle search
     -- shows on rich results (Dukul, 2026-09-27). Shown by RefreshRichBadge.
     local richBadge = CreateFrame("Frame", nil, bg)
@@ -418,7 +413,7 @@ local function BuildTitleField(parent)
     end)
     richBadge:SetScript("OnLeave", function() GameTooltip:Hide() end)
     richBadge:Hide()
-    BNB._editorRichBadge = richBadge
+    Put(ed, "richBadge", richBadge)
 
     -- Language shield, left of the rich badge (placed by PlaceTitle, shown
     -- by BNB.RefreshEditorLangBadge)
@@ -448,8 +443,11 @@ local function BuildTitleField(parent)
     end)
     langBadge:SetScript("OnLeave", function() GameTooltip:Hide() end)
     langBadge:Hide()
-    BNB._editorLangBadge = langBadge
+    Put(ed, "langBadge", langBadge)
+end
 
+-- The tl;dr line above the title -> the line
+local function BuildTldrLine(ed, bg, eb)
     -- tl;dr line above the title (ALL-372): "tl;dr - <text>" with Dukul's
     -- edit icon, or a faint "Add a tl;dr" with the add icon; the same size
     -- as the dates row and lighter (Dukul, 2026-10-17: under the title at
@@ -491,10 +489,14 @@ local function BuildTitleField(parent)
         if not self._has then tldr:SetAlpha(0.6) end
         icon:SetAlpha(0.8)
     end)
-    line:SetScript("OnClick", function() BNB._EditTldrInPlace() end)
+    line:SetScript("OnClick", function() if ed.editTldr then ed.editTldr() end end)
     line:Hide()
-    BNB._editorTldr = line
+    Put(ed, "tldr", line)
+    return line
+end
 
+-- The note icon left of the tl;dr and title (explorer view)
+local function BuildNoteIconHost(ed, bg, eb)
     -- The note's icon left of the tl;dr and title, in the explorer view only
     -- (Dukul, 2026-10-22: no list beside the open note shows it). Painted
     -- with the list's own BNB.PaintNoteIcon (icon frame or border included)
@@ -510,15 +512,19 @@ local function BuildTitleField(parent)
     iconHost:SetScript("OnLeave", function() GameTooltip:Hide() end)
     iconHost:SetScript("OnMouseUp", function(self, button)
         if button ~= "LeftButton" or not self:IsMouseOver() then return end
-        local id = BNB._currentNoteID
+        local id = ed.noteID
         if id and BNB.OpenNoteConfig then BNB.OpenNoteConfig(id, "appearance") end
     end)
     local noteIcon = iconHost:CreateTexture(nil, "ARTWORK")
     noteIcon:SetAllPoints()
     iconHost._icon = noteIcon
     iconHost:Hide()
-    BNB._editorNoteIcon = iconHost
+    Put(ed, "noteIcon", iconHost)
+end
 
+-- The tl;dr's in-place edit box over the line: ed.editTldr() opens it,
+-- ed.cancelTldr() closes it unsaved
+local function BuildTldrEditor(ed, bg, line)
     -- The in-place edit box: the same combo as the Situations tab (snippets
     -- on the arrow). Enter or clicking away saves, Esc cancels; it closes
     -- once neither the box nor its snippet menu is in use
@@ -528,7 +534,7 @@ local function BuildTitleField(parent)
         local dd = combo.eb:GetParent()
         if dd.IsMenuOpen and dd:IsMenuOpen() then return end
         combo:Hide(); editID = nil; line._editing = nil
-        BNB.RefreshEditorTldr()
+        BNB.RefreshEditorTldr(ed)
     end
     combo = BNB.CreateTextCombo(bg, 100, TLDR_LINE_H + 2, {
         values = BNB.TldrSnippets, maxLetters = BNB.TLDR_MAX, placeholder = L["SIT_TLDR_HINT"],
@@ -560,10 +566,10 @@ local function BuildTitleField(parent)
         end
     end
     combo:Hide()
-    function BNB._EditTldrInPlace()
-        local id = BNB._currentNoteID
+    function ed.editTldr()
+        local id = ed.noteID
         local note = id and BNB.GetNote(id)
-        if not note or BNB._editorLocked then return end
+        if not note or ed.locked then return end
         editID, cancel, line._editing = id, false, true
         GameTooltip:Hide()
         line:Hide()
@@ -572,37 +578,27 @@ local function BuildTitleField(parent)
         combo.eb:SetFocus()
         combo.eb:HighlightText()
     end
-    function BNB._CancelTldrEdit()
+    function ed.cancelTldr()
         if not combo:IsShown() then return end
         cancel = true
         combo.eb:ClearFocus()
         combo:Hide(); editID = nil; line._editing = nil
     end
     -- A FontString, not SimpleHTML: safe to fit inside OnSizeChanged
-    bg:HookScript("OnSizeChanged", function() BNB._FitEditorTldr() end)
+    bg:HookScript("OnSizeChanged", function() BNB._FitEditorTldr(ed) end)
+end
 
-    -- Underline (always visible)
-    local underline = BNB.CreateNoteRule(parent)
-    underline:SetPoint("TOPLEFT",  bg, "BOTTOMLEFT",  0, -1)
-    underline:SetPoint("TOPRIGHT", bg, "BOTTOMRIGHT", 0, -1)
-
-    -- What sits under the title rule (the formatting bar, the body): where
-    -- the timestamp row was, now with no height (the row moved to the status
-    -- bar, Dukul 2026-10-25)
-    local topRow = CreateFrame("Frame", nil, parent)
-    topRow:SetPoint("TOPLEFT",  underline, "BOTTOMLEFT",  2, -2)
-    topRow:SetPoint("TOPRIGHT", underline, "BOTTOMRIGHT", -2, -2)
-    topRow:SetHeight(1)
-    BNB._editorTopRow = topRow
-
+-- The status bar at the pane's bottom: dates / coords, their hover box, the
+-- counts and the markup warning -> tsStrip, statsStrip
+local function BuildStatusRow(ed, parent)
     -- The status bar at the bottom of the pane, the Explorer view's look
     -- (Dukul, 2026-10-25: "move the created edited character counter etc.
     -- (status) to the bottom of the window like we do in explorer mode"):
     -- dates and coords on the left, the counts on the right
     local status = BNB.CreateStatusBar(parent, PAD)
-    BNB._editorStatusBar = status
-    Foot(parent)
-    local function SyncFoot() SetFootDown(not status:IsShown()) end
+    Put(ed, "statusBar", status)
+    Foot(ed, parent)
+    local function SyncFoot() SetFootDown(ed, not status:IsShown()) end
     hooksecurefunc(status, "Show", SyncFoot)
     hooksecurefunc(status, "Hide", SyncFoot)
     hooksecurefunc(status, "SetShown", SyncFoot)
@@ -620,11 +616,13 @@ local function BuildTitleField(parent)
     local tsHover = CreateFrame("Frame", nil, status)
     tsHover:SetAllPoints(status)
     tsHover:EnableMouse(true)
-    tsHover:SetScript("OnEnter", BNB.ShowNoteStatusTip)
+    tsHover:SetScript("OnEnter", function(self) BNB.ShowNoteStatusTip(self, ed.noteID) end)
     tsHover:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    BNB._editorTsHover = tsHover   -- hidden with the strip in a rich note's Note view (ALL-286)
+    Put(ed, "tsHover", tsHover)   -- hidden with the strip in a rich note's Note view (ALL-286)
     -- Narrow window: the row gives way on the next frame (FitStatsRow, ALL-487)
-    local function FitLater() BNB.Debounce("editorStatsFit", 0, FitStatsRow) end
+    local fitKey = Editor.Key(ed, "editorStatsFit")
+    local function Fit() FitStatsRow(ed) end
+    local function FitLater() BNB.Debounce(fitKey, 0, Fit) end
     parent:HookScript("OnSizeChanged", FitLater)
 
     -- Word/char count label (M) — right-aligned in the same strip
@@ -664,8 +662,13 @@ local function BuildTitleField(parent)
     end)
     warn:SetScript("OnLeave", function() GameTooltip:Hide() end)
     warn:Hide()
-    BNB._editorMarkupWarn = warn
+    Put(ed, "markupWarn", warn)
+    return tsStrip, statsStrip
+end
 
+-- The title box's focus look, placeholder, keys and typing; a new note left
+-- untitled offers to discard it
+local function WireTitleBox(ed, eb, fb)
     local phFocusGained, phFocusLost
 
     eb:SetScript("OnEditFocusGained", function(self)
@@ -704,16 +707,16 @@ local function BuildTitleField(parent)
         local id = BNB._pendingNewNoteID
         BNB._pendingNewNoteID = nil
         if not id then return end
-        BNB.Editor.SetCurrent(nil)
+        BNB.Editor.SetCurrent(nil, ed)
         if BNB.PurgeNote        then BNB.PurgeNote(id) end
-        if BNB.LoadNoteInEditor then BNB.LoadNoteInEditor(nil) end
+        if BNB.LoadNoteInEditor then BNB.LoadNoteInEditor(nil, ed) end
         -- Close NoteConfig if it was open for this note
         local nc = _G["BigNoteBoxNoteConfigFrame"]
         if nc and nc:IsShown() then nc:Hide() end
     end
 
     local function MaybeCancelNewNote()
-        local id = BNB._currentNoteID
+        local id = ed.noteID
         if not id then return end
         local note = BNB.GetNote(id)
         if not note then return end
@@ -732,19 +735,19 @@ local function BuildTitleField(parent)
         -- the note alive — the user is still working on it.
         -- (GetCurrentKeyboardFocus does not exist on any client, so this
         -- check never fired before batch 11: ask the box itself.)
-        if BNB._editorBody and BNB._editorBody:HasFocus() then return end
+        if ed.body and ed.body:HasFocus() then return end
         local nc = _G["BigNoteBoxNoteConfigFrame"]
         if nc and nc:IsShown() then return end
 
         -- Focus went elsewhere — show the discard popup.
         BNB.Dialog.Confirm({   -- ALL-572 S3
             text = L["NE_DISCARD_POPUP_TEXT"], okLabel = L["NE_DISCARD_BTN"],
-            cancelLabel = L["NE_KEEP_EDITING_BTN"], host = BNB.mainFrame, key = "discardNew",
+            cancelLabel = L["NE_KEEP_EDITING_BTN"], host = ed.host, key = "discardNew",
             onAccept = DiscardNewNote,
             -- "Keep Editing" (or Esc): back to the title field
             onCancel = function()
                 C_Timer.After(0.05, function()
-                    if BNB._editorTitle then BNB._editorTitle:SetFocus() end
+                    if ed.title then ed.title:SetFocus() end
                 end)
             end,
         })
@@ -767,20 +770,78 @@ local function BuildTitleField(parent)
     end)
     eb:SetScript("OnEnterPressed",  function(self)
         self:ClearFocus()
-        if BNB._editorBody then BNB._editorBody:SetFocus() end
+        if ed.body then ed.body:SetFocus() end
     end)
     eb:SetScript("OnTextChanged", function(self, userInput)
         if userInput and not self._showingPlaceholder then
-            BNB.MarkDirty()
+            BNB.MarkDirty(ed)
             -- Once the user has typed a title, the note is no longer "pending"
             local liveTitle = self._showingPlaceholder and "" or (self:GetText() or "")
-            if liveTitle ~= "" and BNB._pendingNewNoteID == BNB._currentNoteID then
+            if liveTitle ~= "" and BNB._pendingNewNoteID == ed.noteID then
                 BNB._pendingNewNoteID = nil
             end
             -- Live-sync NoteConfig title bar as the user types
             if BNB._syncNoteConfigTitle then BNB._syncNoteConfigTitle() end
         end
     end)
+end
+
+-- The title row: the box with its badges, tl;dr line and note icon, the
+-- rule under it and the status bar at the pane's bottom
+local function BuildTitleField(ed, parent)
+    local bg = BNB.CreateBackdropFrame("Frame", nil, parent)
+    bg:SetPoint("TOPLEFT",  parent, "TOPLEFT",  PAD,  -PAD)
+    bg:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -PAD, -PAD)
+    bg:SetHeight(TITLE_H)
+    BNB.SetBackdrop(bg, 0.06, 0.06, 0.09, 0, 0.30, 0.30, 0.32, 0)
+    -- The frame drawn while the title is edited: the title's own part of bg,
+    -- under the tl;dr line (it framed the tl;dr too, 2026-10-18). PlaceTitle
+    -- moves its top with the title.
+    local fb = BNB.CreateBackdropFrame("Frame", nil, bg)
+    fb:SetPoint("TOPLEFT", bg, "TOPLEFT", 0, 0)
+    fb:SetPoint("BOTTOMRIGHT", bg, "BOTTOMRIGHT", 0, 0)
+    BNB.SetBackdrop(fb, 0.06, 0.06, 0.09, 0, 0.30, 0.30, 0.32, 0)
+    bg._focusBox = fb
+
+    -- The box keeps the title's height; the tl;dr line makes bg taller above it
+    local eb = CreateFrame("EditBox", nil, bg)
+    eb:SetFrameLevel(fb:GetFrameLevel() + 1)
+    eb:SetPoint("TOPLEFT",  bg, "TOPLEFT",  6, 0)
+    eb:SetPoint("TOPRIGHT", bg, "TOPRIGHT", -6, 0)
+    eb:SetHeight(TITLE_H)
+    local boldPath = BNB.GetBoldFont and BNB.GetBoldFont()
+    if boldPath then
+        pcall(function() eb:SetFont(boldPath, BNB.FontPx(boldPath, 20), "") end)
+    else
+        local font, _, flags = GameFontNormalHuge:GetFont()
+        if font then eb:SetFont(font, 20, flags or "")
+        else eb:SetFontObject("BNBFontNormalLarge") end
+    end
+    eb:SetAutoFocus(false)
+    eb:SetMaxLetters(200)
+    eb:SetTextInsets(2, 2, 2, 2)
+
+    BuildTitleBadges(ed, bg, eb)
+    local line = BuildTldrLine(ed, bg, eb)
+    BuildNoteIconHost(ed, bg, eb)
+    BuildTldrEditor(ed, bg, line)
+
+    -- Underline (always visible)
+    local underline = BNB.CreateNoteRule(parent)
+    underline:SetPoint("TOPLEFT",  bg, "BOTTOMLEFT",  0, -1)
+    underline:SetPoint("TOPRIGHT", bg, "BOTTOMRIGHT", 0, -1)
+
+    -- What sits under the title rule (the formatting bar, the body): where
+    -- the timestamp row was, now with no height (the row moved to the status
+    -- bar, Dukul 2026-10-25)
+    local topRow = CreateFrame("Frame", nil, parent)
+    topRow:SetPoint("TOPLEFT",  underline, "BOTTOMLEFT",  2, -2)
+    topRow:SetPoint("TOPRIGHT", underline, "BOTTOMRIGHT", -2, -2)
+    topRow:SetHeight(1)
+    Put(ed, "topRow", topRow)
+
+    local tsStrip, statsStrip = BuildStatusRow(ed, parent)
+    WireTitleBox(ed, eb, fb)
 
     return bg, eb, underline, tsStrip, statsStrip
 end
@@ -794,12 +855,12 @@ end
 -- view (an unlocked one: a locked note is never repaired, ALL-277) while the
 -- text has repairs, just left of the count text. Runs with every count update
 -- and every view change (UpdateBodyTopAnchor).
-local function RefreshMarkupWarn()
-    local warn, strip, eb = BNB._editorMarkupWarn, BNB._editorStatsStrip, BNB._editorBody
+local function RefreshMarkupWarn(ed)
+    local warn, strip, eb = ed.markupWarn, ed.statsStrip, ed.body
     if not (warn and strip and eb) then return end
-    local note = BNB._currentNoteID and BNB.GetNote(BNB._currentNoteID)
+    local note = ed.noteID and BNB.GetNote(ed.noteID)
     local list
-    if strip:IsShown() and not BNB._editorInViewMode and not BNB._editorLocked
+    if strip:IsShown() and not ed.inViewMode and not ed.locked
        and BNB.AdvancedMode.IsRich(note) then
         list = BNB.AdvancedMode.MarkupRepairs(eb._showingPlaceholder and "" or (eb:GetText() or ""))
     end
@@ -824,8 +885,8 @@ end
 -- counts go. Each strip keeps its texts (tsStrip._parts, statsStrip._full /
 -- _short); runs after every text change and, on the next frame, after a
 -- size change of the pane, never inside OnSizeChanged.
-FitStatsRow = function()
-    local ts, st, warn = BNB._editorTimestamp, BNB._editorStatsStrip, BNB._editorMarkupWarn
+FitStatsRow = function(ed)
+    local ts, st, warn = ed.timestamp, ed.statsStrip, ed.markupWarn
     if not (ts and st and st._full) then return end
     local W = ts:GetWidth() or 0
     if W <= 0 then return end
@@ -848,8 +909,8 @@ FitStatsRow = function()
     end
 end
 
-local function UpdateStatsStrip(text)
-    local strip = BNB._editorStatsStrip
+local function UpdateStatsStrip(ed, text)
+    local strip = ed.statsStrip
     if not strip then return end
     local fmt = BreakUpLargeNumbers or tostring
     if not text or text == "" then
@@ -863,16 +924,18 @@ local function UpdateStatsStrip(text)
         strip._short = string.format(L["NE_STATS_WORDS_FMT"], fmt(words))
     end
     strip:SetText(strip._full)
-    RefreshMarkupWarn()
-    FitStatsRow()
+    RefreshMarkupWarn(ed)
+    FitStatsRow(ed)
 end
 
 -- Typing updates the strip once the keys pause (PERF-04): the word count
--- walks the whole body, too much per keystroke in a long note.
+-- walks the whole body, too much per keystroke in a long note. The body
+-- builder makes one such function per editor (BNB.Debounce wants a function
+-- built once).
 local STATS_DELAY = 0.15
-local function UpdateStatsFromEditor()
-    local eb = BNB._editorBody
-    if eb then UpdateStatsStrip(eb.GetRealText and eb:GetRealText() or eb:GetText()) end
+local function UpdateStatsFromEditor(ed)
+    local eb = ed.body
+    if eb then UpdateStatsStrip(ed, eb.GetRealText and eb:GetRealText() or eb:GetText()) end
 end
 
 --------------------------------------------------------------------------------
@@ -881,20 +944,20 @@ end
 -- topAnchor: the frame to anchor TOPLEFT to (WYSIWYG bar, or tsStrip if bar
 -- is hidden). BNB.UpdateBodyTopAnchor() re-anchors live on bar toggle.
 --------------------------------------------------------------------------------
-local function BuildBodyField(parent, topAnchor)
+local function BuildBodyField(ed, parent, topAnchor)
     local bodyPath, bodySize
     if BNB.GetBodyFont then
         bodyPath, bodySize = BNB.GetBodyFont()
     end
     bodySize = bodySize or (BigNoteBoxDB and BigNoteBoxDB.fontSize) or BNB.DEFAULTS.fontSize
 
-    local sf, eb = BNB.CreateScrolledEditBox("BigNoteBoxBodyScroll", parent, bodySize)
+    local sf, eb = BNB.CreateScrolledEditBox(Editor.Key(ed, "BigNoteBoxBodyScroll"), parent, bodySize)
     if bodyPath then
         pcall(function() eb:SetFont(bodyPath, BNB.FontPx(bodyPath, bodySize), "") end)
     end
 
     sf:SetPoint("TOPLEFT",     topAnchor, "BOTTOMLEFT",  PAD, -4)
-    sf:SetPoint("BOTTOMRIGHT", Foot(parent), "BOTTOMRIGHT", -22,  TOOLBAR_H + TAG_STRIP_H + PAD)
+    sf:SetPoint("BOTTOMRIGHT", Foot(ed, parent), "BOTTOMRIGHT", -22,  TOOLBAR_H + TAG_STRIP_H + PAD)
 
     BNB.AddPlaceholder(eb, L["NOTE_BODY_HINT"], 0.35, 0.35, 0.35)
 
@@ -902,19 +965,23 @@ local function BuildBodyField(parent, topAnchor)
     if BNB.WireDropTarget       then BNB.WireDropTarget(eb)       end
     if BNB.WireInsertInfoTarget  then BNB.WireInsertInfoTarget(eb) end
 
+    local _undoTimers, _undoForced = ed.undoTimers, ed.undoForced
+    local statsKey = Editor.Key(ed, "editorStats")
+    local function Stats() UpdateStatsFromEditor(ed) end
+    local function NoteID() return ed.noteID end
     eb:SetScript("OnTextChanged", function(self, userInput)
         if not self._showingPlaceholder then
             if userInput then
                 -- MarkDirty also schedules the live preview: RichPreview.lua
                 -- hooks it (loads after this file, so the hook wraps this
                 -- override). Calling ScheduleRender here too ran it twice.
-                BNB.MarkDirty()
-                if BNB._editorBodyScroll and BNB._editorBodyScroll.UpdateScrollbar then
-                    BNB._editorBodyScroll:UpdateScrollbar()
+                BNB.MarkDirty(ed)
+                if ed.bodyScroll and ed.bodyScroll.UpdateScrollbar then
+                    ed.bodyScroll:UpdateScrollbar()
                 end
                 -- Undo snapshot — hybrid debounce + forced interval.
                 -- Both timings are user-configurable in Config > Editor.
-                local id = BNB._currentNoteID
+                local id = ed.noteID
                 if id and not BNB._undoActive then
                     local idleDelay = (BigNoteBoxDB and BigNoteBoxDB.undoIdleDelay)    or 0.8
                     local forcedInt = (BigNoteBoxDB and BigNoteBoxDB.undoForcedInterval) or BNB.DEFAULTS.undoForcedInterval
@@ -942,7 +1009,6 @@ local function BuildBodyField(parent, topAnchor)
                             end
                         end)
                         -- Start forced-interval timer only if not already running
-                        if not _undoForced then _undoForced = {} end
                         if not _undoForced[id] then
                             _undoForced[id] = C_Timer.NewTimer(forcedInt, function()
                                 _undoForced[id] = nil
@@ -960,11 +1026,11 @@ local function BuildBodyField(parent, topAnchor)
                     end
                 end
             end
-            BNB.Debounce("editorStats", STATS_DELAY, UpdateStatsFromEditor)
+            BNB.Debounce(statsKey, STATS_DELAY, Stats)
         end
     end)
     -- {{date}} and the other snapshot tokens expand as typed (ALL-481)
-    if BNB.Tokens then BNB.Tokens.WireExpand(eb, function() return BNB._currentNoteID end, function() return BNB.Tokens.NotePlain(BNB._currentNoteID) end) end
+    if BNB.Tokens then BNB.Tokens.WireExpand(eb, NoteID, function() return BNB.Tokens.NotePlain(ed.noteID) end) end
 
     -- Ctrl+Z = undo, Ctrl+Shift+Z or Ctrl+Y = redo.
     -- We only call SetPropagateKeyboardInput(false) for keys we consume.
@@ -976,8 +1042,8 @@ local function BuildBodyField(parent, topAnchor)
         if ctrl and key == "Z" and not shift then
             -- Undo
             BNB.SetPropagate(self, false)
-            local id = BNB._currentNoteID
-            if id and BNB.UndoCanUndo(id) and not BNB._editorLocked then
+            local id = ed.noteID
+            if id and BNB.UndoCanUndo(id) and not ed.locked then
                 -- Cancel pending debounce and forced-interval timer
                 if _undoTimers[id] then _undoTimers[id]:Cancel(); _undoTimers[id] = nil end
                 if _undoForced[id]  then _undoForced[id]:Cancel();  _undoForced[id]  = nil end
@@ -986,7 +1052,7 @@ local function BuildBodyField(parent, topAnchor)
                 if text then
                     self:SetText(text)
                     C_Timer.After(0, function() self:SetCursorPosition(cursor or 0) end)
-                    BNB.MarkDirty()
+                    BNB.MarkDirty(ed)
                 end
                 BNB._undoActive = false
                 if BNB._refreshUndoButtons then BNB._refreshUndoButtons() end
@@ -995,8 +1061,8 @@ local function BuildBodyField(parent, topAnchor)
         elseif ctrl and ((key == "Z" and shift) or key == "Y") then
             -- Redo
             BNB.SetPropagate(self, false)
-            local id = BNB._currentNoteID
-            if id and BNB.UndoCanRedo(id) and not BNB._editorLocked then
+            local id = ed.noteID
+            if id and BNB.UndoCanRedo(id) and not ed.locked then
                 if _undoTimers[id] then _undoTimers[id]:Cancel(); _undoTimers[id] = nil end
                 if _undoForced[id]  then _undoForced[id]:Cancel();  _undoForced[id]  = nil end
                 BNB._undoActive = true
@@ -1004,7 +1070,7 @@ local function BuildBodyField(parent, topAnchor)
                 if text then
                     self:SetText(text)
                     C_Timer.After(0, function() self:SetCursorPosition(cursor or 0) end)
-                    BNB.MarkDirty()
+                    BNB.MarkDirty(ed)
                 end
                 BNB._undoActive = false
                 if BNB._refreshUndoButtons then BNB._refreshUndoButtons() end
@@ -1014,14 +1080,13 @@ local function BuildBodyField(parent, topAnchor)
     -- Typing {{ lists the tokens (ALL-481 S4); after the box's own key
     -- scripts, which a later SetScript would wipe
     if BNB.Tokens then
-        BNB.Tokens.WireAutocomplete(eb, function() return BNB._currentNoteID end,
-            function() BNB.MarkDirty() end)
+        BNB.Tokens.WireAutocomplete(eb, NoteID, function() BNB.MarkDirty(ed) end)
     end
     -- No {u} / {s} lines here: the tags show while editing, the lines only
     -- in View mode and the previews (Dukul, 2026-10-25; UI/TextLines.lua)
     -- Spelling mistakes (ALL-559, Features/Spellcheck.lua), every note
     if BNB.Spell then
-        BNB.Spell.AttachEditor(eb, sf, function() return BNB._currentNoteID end)
+        BNB.Spell.AttachEditor(eb, sf, NoteID)
     end
 
     return sf, eb
@@ -1032,24 +1097,26 @@ end
 -- Also handles markup bar (rich notes) and render frame (view mode).
 -- Called by ToggleWysiwygBar and rich mode enter/exit.
 --------------------------------------------------------------------------------
-function BNB.UpdateBodyTopAnchor()
-    local sf   = BNB._editorBodyScroll
-    local rsf  = BNB._editorRenderScroll
-    local bar  = BNB._editorWysiwygBar
-    local mbar = BNB._editorMarkupBar
-    local ts   = BNB._editorTimestamp
+function BNB.UpdateBodyTopAnchor(ed)
+    ed = Ed(ed)
+    if not ed then return end
+    local sf   = ed.bodyScroll
+    local rsf  = ed.renderScroll
+    local bar  = ed.wysiwygBar
+    local mbar = ed.markupBar
+    local ts   = ed.timestamp
     if not ts then return end
 
     -- A rich note's Note view shows only the title, its rule and the note: no
     -- timestamp / stats row and no formatting toolbar (Dukul, ALL-286). Back
     -- in Markup view they return, the toolbar per its setting. Every mode
     -- change and note load ends here, so this is the one place that decides.
-    local ul   = BNB._editorTitleUnderline
-    local note = BNB._currentNoteID and BNB.GetNote(BNB._currentNoteID)
-    local bare = BNB.AdvancedMode.IsRich(note) and BNB._editorInViewMode == true and ul
+    local ul   = ed.titleUnderline
+    local note = ed.noteID and BNB.GetNote(ed.noteID)
+    local bare = BNB.AdvancedMode.IsRich(note) and ed.inViewMode == true and ul
     if note then
-        local stats, tsHover = BNB._editorStatsStrip, BNB._editorTsHover
-        local status = BNB._editorStatusBar
+        local stats, tsHover = ed.statsStrip, ed.tsHover
+        local status = ed.statusBar
         if bare then
             ts:Hide()
             if stats   then stats:Hide()   end
@@ -1068,7 +1135,7 @@ function BNB.UpdateBodyTopAnchor()
     end
 
     -- Build anchor chain: tsStrip -> wysiwygBar (if shown) -> markupBar (if shown)
-    local topAnchor = bare and ul or (BNB._editorTopRow or ts)
+    local topAnchor = bare and ul or (ed.topRow or ts)
     if bar  and bar:IsShown()  then topAnchor = bar  end
     if mbar and mbar:IsShown() then topAnchor = mbar end
     -- The first bar under the title has no top line: the title's underline
@@ -1077,8 +1144,9 @@ function BNB.UpdateBodyTopAnchor()
     -- the two bars
     if mbar and mbar._sepT then mbar._sepT:Hide() end
     if bar and bar._sepT then bar._sepT:Hide() end
-    -- Find and replace (ALL-582): a row of its own under the bars while open
-    local frow = BNB.FindReplace and BNB.FindReplace.RowOf("main")
+    -- Find and replace (ALL-582): a row of its own under the bars while open.
+    -- Its "main" row is the main window's editor (instance 1)
+    local frow = ed.index == 1 and BNB.FindReplace and BNB.FindReplace.RowOf("main")
     if frow and frow:IsShown() then
         if bare then
             BNB.FindReplace.Close()
@@ -1091,7 +1159,7 @@ function BNB.UpdateBodyTopAnchor()
     end
 
     local bottomOffset = TOOLBAR_H
-        + (BNB._editorTagStrip and BNB._editorTagStrip:GetHeight() or TAG_STRIP_H)
+        + (ed.tagStrip and ed.tagStrip:GetHeight() or TAG_STRIP_H)
         + PAD
     -- The rule starts 2 px left of the strip (BuildTitleField): same text edge
     local topX, topY = PAD, -4
@@ -1100,29 +1168,35 @@ function BNB.UpdateBodyTopAnchor()
     if sf then
         sf:ClearAllPoints()
         sf:SetPoint("TOPLEFT",     topAnchor,      "BOTTOMLEFT",  topX, topY)
-        sf:SetPoint("BOTTOMRIGHT", Foot(BNB.editorPane), "BOTTOMRIGHT", -22, bottomOffset)
+        sf:SetPoint("BOTTOMRIGHT", Foot(ed, ed.pane), "BOTTOMRIGHT", -22, bottomOffset)
     end
     if rsf then
         rsf:ClearAllPoints()
         rsf:SetPoint("TOPLEFT",     topAnchor,      "BOTTOMLEFT",  topX, topY)
-        rsf:SetPoint("BOTTOMRIGHT", Foot(BNB.editorPane), "BOTTOMRIGHT", -22, bottomOffset)
+        rsf:SetPoint("BOTTOMRIGHT", Foot(ed, ed.pane), "BOTTOMRIGHT", -22, bottomOffset)
     end
-    RefreshMarkupWarn()   -- shown in Markup view only (ALL-264)
+    RefreshMarkupWarn(ed)   -- shown in Markup view only (ALL-264)
 end
 
 --------------------------------------------------------------------------------
--- PUBLIC: toggle WYSIWYG bar visibility (called from Config checkbox)
+-- PUBLIC: toggle WYSIWYG bar visibility (called from Config checkbox). The
+-- setting is shared, so every editor follows; shown nil = flip the active
+-- editor's bar
 --------------------------------------------------------------------------------
 function BNB.ToggleWysiwygBar(shown)
-    local bar = BNB._editorWysiwygBar
+    local cur = Ed()
+    local bar = cur and cur.wysiwygBar
     if not bar then return end
     local db = BigNoteBoxDB
     if shown == nil then
         shown = not bar:IsShown()
     end
-    if shown then bar:Show() else bar:Hide() end
     if db then db.wysiwygBarVisible = shown end
-    BNB.UpdateBodyTopAnchor()
+    EachEditor(function(ed)
+        if not ed.wysiwygBar then return end
+        if shown then ed.wysiwygBar:Show() else ed.wysiwygBar:Hide() end
+        BNB.UpdateBodyTopAnchor(ed)
+    end)
 end
 
 --------------------------------------------------------------------------------
@@ -1130,7 +1204,16 @@ end
 -- Layout (left -> right): Save | Delete | Duplicate | Edit(locked) | Pin
 -- Right side: Send | [tag chips + add-tag input]
 --------------------------------------------------------------------------------
-local function BuildToolbar(parent)
+-- The Sticky Notes module switch: every editor's sticky button (BuildToolbar
+-- runs it once for its own)
+function BNB.ApplyEditorStickyBtn()
+    EachEditor(function(ed)
+        if ed.pinBtn then ed.pinBtn:SetShown(BNB.StickiesEnabled()) end
+    end)
+    if BNB.ApplySaveMode then BNB.ApplySaveMode() end
+end
+
+local function BuildToolbar(ed, parent)
     AB_GROW     = BNB.AbDetailed() and 6 or 0
     SAVE_SLOT_W = 32 + AB_GROW
     -- The larger icons left 2 px above and below them on Retail / Classic normal
@@ -1141,13 +1224,13 @@ local function BuildToolbar(parent)
     -- it (2026-10-25), so the offsets from the pane's bottom stay as they were
     TOOLBAR_H = abH + BNB.STATUS_H
     local bar = CreateFrame("Frame", nil, parent)
-    bar:SetPoint("BOTTOMLEFT",  Foot(parent), "BOTTOMLEFT",  0, BNB.STATUS_H)
-    bar:SetPoint("BOTTOMRIGHT", Foot(parent), "BOTTOMRIGHT", 0, BNB.STATUS_H)
+    bar:SetPoint("BOTTOMLEFT",  Foot(ed, parent), "BOTTOMLEFT",  0, BNB.STATUS_H)
+    bar:SetPoint("BOTTOMRIGHT", Foot(ed, parent), "BOTTOMRIGHT", 0, BNB.STATUS_H)
     bar:SetHeight(abH)
 
     local sep = BNB.CreateNoteRule(parent)
-    sep:SetPoint("BOTTOMLEFT",  Foot(parent), "BOTTOMLEFT",  0, TOOLBAR_H)
-    sep:SetPoint("BOTTOMRIGHT", Foot(parent), "BOTTOMRIGHT", -1, TOOLBAR_H)
+    sep:SetPoint("BOTTOMLEFT",  Foot(ed, parent), "BOTTOMLEFT",  0, TOOLBAR_H)
+    sep:SetPoint("BOTTOMRIGHT", Foot(ed, parent), "BOTTOMRIGHT", -1, TOOLBAR_H)
 
     -- Icon button helper — 26×26, texture from Assets/
     -- Returns btn, tx. Calling btn:SetIconEnabled(bool) sets alpha + desaturation.
@@ -1200,14 +1283,15 @@ local function BuildToolbar(parent)
     end
 
     -- Save
-    saveBtn = MakeIconBtn(bar, BNB.AbIcon("save"), L["BTN_SAVE_NOTE"])
+    local saveBtn = MakeIconBtn(bar, BNB.AbIcon("save"), L["BTN_SAVE_NOTE"])
+    ed.saveBtn = saveBtn
     saveBtn:SetPoint("LEFT", bar, "LEFT", SlotX(0), 0)
     saveBtn:SetEnabled(false)
     saveBtn:SetAlpha(0.4)
     pcall(function() saveBtn._tx:SetDesaturated(true) end)
     saveBtn:SetScript("OnClick", function()
-        BNB.SaveCurrentNote()
-        BNB.UpdateSaveButtonState()
+        BNB.SaveCurrentNote(ed)
+        BNB.UpdateSaveButtonState(ed)
     end)
 
     -- Reference Box toggle
@@ -1217,7 +1301,7 @@ local function BuildToolbar(parent)
         refboxBtn:SetScript("OnClick", function()
             if BNB.ToggleReferenceBox then BNB.ToggleReferenceBox() end
         end)
-        BNB._editorRefBoxBtn = refboxBtn
+        Put(ed, "refBoxBtn", refboxBtn)
     end
 
     -- Tasks button: adds a task to the current note (same as + button in RefBox).
@@ -1225,7 +1309,7 @@ local function BuildToolbar(parent)
     -- that has tasks (BNB.OnTasksBarButton, ALL-102); hidden while Tasks is off.
     do
         local function TasksTip()
-            local id = BNB._currentNoteID
+            local id = ed.noteID
             local rbOff = BigNoteBoxDB and BigNoteBoxDB.referenceBoxEnabled == false
             if rbOff and id and BNB.Task and BNB.Task.HasTasks(id) then
                 return L["NE_TOGGLE_TASKS_TIP"]
@@ -1235,9 +1319,9 @@ local function BuildToolbar(parent)
         local tasksBtn, _ = MakeIconBtn(bar, BNB.AbIcon("tasks"), TasksTip)
         tasksBtn:SetPoint("LEFT", bar, "LEFT", SlotX(2), 0)
         tasksBtn:SetScript("OnClick", function()
-            if BNB.OnTasksBarButton then BNB.OnTasksBarButton(BNB._currentNoteID) end
+            if BNB.OnTasksBarButton then BNB.OnTasksBarButton(ed.noteID) end
         end)
-        BNB._editorTasksBtn = tasksBtn
+        Put(ed, "tasksBtn", tasksBtn)
     end
 
     -- Situation: Note Settings on its Situation tab (ALL-538, Dukul 2026-10-21:
@@ -1245,17 +1329,17 @@ local function BuildToolbar(parent)
     -- is off
     do
         local function SitTip()
-            local note = BNB._currentNoteID and BNB.GetNote(BNB._currentNoteID)
+            local note = ed.noteID and BNB.GetNote(ed.noteID)
             local has = note and BNB.HasSituation and BNB.HasSituation(note, true)
             return L[has and "NL_CM_EDIT_SITUATION" or "NL_CM_CREATE_SITUATION"]
         end
         local sitBtn = MakeIconBtn(bar, BNB.AbIcon("situation"), SitTip)
         sitBtn:SetPoint("LEFT", bar, "LEFT", SlotX(3), 0)
         sitBtn:SetScript("OnClick", function()
-            local id = BNB._currentNoteID
+            local id = ed.noteID
             if id and BNB.OpenNoteConfig then BNB.OpenNoteConfig(id, "situation") end
         end)
-        BNB._editorSitBtn = sitBtn
+        Put(ed, "sitBtn", sitBtn)
     end
 
     -- Delete
@@ -1264,7 +1348,7 @@ local function BuildToolbar(parent)
     delBtn:SetScript("OnClick", function()
         -- To the trash while it is on, else gone; the confirm follows "Warn
         -- before delete" (UI/NoteList.lua)
-        local id = BNB._currentNoteID; if not id then return end
+        local id = ed.noteID; if not id then return end
         BNB.ConfirmDeleteNote(id, false)
     end)
 
@@ -1272,9 +1356,9 @@ local function BuildToolbar(parent)
     local dupBtn = MakeIconBtn(bar, BNB.AbIcon("duplicate"), L["NE_DUPLICATE_NOTE_TIP"])
     dupBtn:SetPoint("LEFT", bar, "LEFT", SlotX(5), 0)
     dupBtn:SetScript("OnClick", function()
-        local id = BNB._currentNoteID; if not id then return end
+        local id = ed.noteID; if not id then return end
         local src = BNB.GetNote(id);   if not src then return end
-        BNB.SaveCurrentNote()
+        BNB.SaveCurrentNote(ed)
         -- Full copy (rich mode, tasks, attachments...): see BNB.CopyNote
         local newID = BNB.CopyNote(id, {
             title = src.title ~= "" and (src.title .. " (copy)") or "" })
@@ -1286,9 +1370,9 @@ local function BuildToolbar(parent)
     local copyBtn = MakeIconBtn(bar, BNB.AbIcon("copy"), L["BTN_COPY_NOTE"])
     copyBtn:SetPoint("LEFT", bar, "LEFT", SlotX(6), 0)
     copyBtn:SetScript("OnClick", function()
-        local id = BNB._currentNoteID; if not id then return end
+        local id = ed.noteID; if not id then return end
         local note = BNB.GetNote(id);  if not note then return end
-        BNB.SaveCurrentNote()
+        BNB.SaveCurrentNote(ed)
         local content = (note.title ~= "" and (note.title .. "\n") or "")
                      .. (note.body or "")
         -- Always use the hint path — C_System.SetClipboard is restricted in
@@ -1304,7 +1388,7 @@ local function BuildToolbar(parent)
     lockBtn:SetPoint("LEFT", bar, "LEFT", SlotX(8) - 2, 0)
     lockBtn:Hide()
     lockBtn:SetScript("OnClick", function()
-        local id = BNB._currentNoteID; if not id then return end
+        local id = ed.noteID; if not id then return end
         local note = BNB.GetNote(id); if not note then return end
         if note.system then BNB:Print(L["SYS_NOTE_READONLY"]); return end   -- ALL-511
         local isLocked = NoteIsLocked(note)
@@ -1316,14 +1400,14 @@ local function BuildToolbar(parent)
             BNB.UpdateNote(id, { locked = true })
         end
         if BNB.Sticky and BNB.Sticky.RefreshLockIcons then BNB.Sticky.RefreshLockIcons(id) end
-        BNB.LoadNoteInEditor(id)
+        BNB.LoadNoteInEditor(id, ed)
     end)
     -- OnEnter/OnLeave include the hover glow (HoverOn / HoverOff) and also show
     -- the dynamic tooltip. We re-set both scripts here so they
     -- replace the static-tip ones set inside MakeIconBtn.
     lockBtn:SetScript("OnEnter", function(self)
         HoverOn(self)
-        local id   = BNB._currentNoteID
+        local id   = ed.noteID
         local note = id and BNB.GetNote(id)
         local isLocked = note and NoteIsLocked(note)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
@@ -1352,7 +1436,7 @@ local function BuildToolbar(parent)
     BNB.TintAbIcon(pinTx)
     AddHoverBg(pinBtn)
     pinBtn:SetScript("OnClick", function()
-        local id = BNB._currentNoteID; if not id then return end
+        local id = ed.noteID; if not id then return end
         if InCombatLockdown() then BNB:Print(L["STICKY_COMBAT"]); return end
         if BNB.Sticky then BNB.Sticky.Toggle(id) end
         C_Timer.After(0, function()
@@ -1366,7 +1450,7 @@ local function BuildToolbar(parent)
     end)
     pinBtn:SetScript("OnEnter", function(self)
         HoverOn(self)
-        local id   = BNB._currentNoteID
+        local id   = ed.noteID
         local open = id and BNB.Sticky and BNB.Sticky.IsOpen(id)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:AddLine(open and L["STICKY_UNPIN_TIP"] or L["STICKY_PIN_TIP"], 1, 1, 1)
@@ -1378,15 +1462,11 @@ local function BuildToolbar(parent)
     end)
     -- Hidden while the Sticky Notes module is off (ALL-343); the buttons to
     -- its right close up (BNB.ApplySaveMode, ALL-458), as for Tasks
-    BNB._editorPinBtn = pinBtn
-    function BNB.ApplyEditorStickyBtn()
-        pinBtn:SetShown(BNB.StickiesEnabled())
-        if BNB.ApplySaveMode then BNB.ApplySaveMode() end
-    end
+    Put(ed, "pinBtn", pinBtn)
     BNB.ApplyEditorStickyBtn()
     -- Send to Chat button (right side) — icon-only using send.tga
     local sendBtn, _ = MakeIconBtn(bar, BNB.AbIcon("send"), L["SEND_TITLE"], 28 + AB_GROW, 28 + AB_GROW)
-    BNB._editorSendBtn = sendBtn   -- off for a system note (ALL-511)
+    Put(ed, "sendBtn", sendBtn)   -- off for a system note (ALL-511)
     -- -26 keeps it clear of the main window's 16 px resize grip (BOTTOMRIGHT -2, 2)
     sendBtn:SetPoint("RIGHT", bar, "RIGHT", -26, 0)
     -- Override OnEnter to add the sub-line tooltip
@@ -1402,7 +1482,7 @@ local function BuildToolbar(parent)
         GameTooltip:Hide()
     end)
     sendBtn:SetScript("OnClick", function()
-        local id = BNB._currentNoteID; if not id then return end
+        local id = ed.noteID; if not id then return end
         if BNB.OpenSendToChat then BNB.OpenSendToChat(id) end
     end)
     bar._saveBtn = saveBtn
@@ -1426,14 +1506,13 @@ end
 local MAX_TAGS     = 24
 local MAX_TAG_LEN  = 20
 
-local tagChips        = {}     -- active chip frames
-local tagStripFrame   = nil    -- the strip frame (module-level so LoadNote can refresh)
-local _tagStripCollapsed = false
+-- Per editor: ed.tagChips = the chip frames shown, ed.tagStrip = the strip,
+-- ed.tagStripCollapsed = drawn on one row
 local ASSETS_TAG      = "Interface\\AddOns\\BigNoteBox\\Assets\\"
 
-local function RebuildTagChips(strip, tags)
-    for _, c in ipairs(tagChips) do c:Hide(); c:SetParent(nil) end
-    tagChips = {}
+local function RebuildTagChips(ed, strip, tags)
+    for _, c in ipairs(ed.tagChips) do c:Hide(); c:SetParent(nil) end
+    ed.tagChips = {}
 
     local stripW   = strip:GetWidth()
     if not stripW or stripW <= 0 then stripW = 400 end
@@ -1513,7 +1592,7 @@ local function RebuildTagChips(strip, tags)
         lblBtn:SetScript("OnClick", function(self, button)
             if button == "RightButton" then
                 GameTooltip:Hide()
-                local id = BNB._currentNoteID
+                local id = ed.noteID
                 if id and BNB.NoteTagMenu then
                     BNB.ContextMenu.Open(self, function(root)
                         BNB.NoteTagMenu(root, id, capturedTag, { filter = true, edit = true })
@@ -1533,7 +1612,7 @@ local function RebuildTagChips(strip, tags)
         closeChip:SetScript("OnEnter", function() XOn(); closeLbl:SetTextColor(1, 0.3, 0.3) end)
         closeChip:SetScript("OnLeave", function() closeLbl:SetTextColor(0.65, 0.65, 0.65) end)
         closeChip:SetScript("OnClick", function()
-            local id = BNB._currentNoteID; if not id then return end
+            local id = ed.noteID; if not id then return end
             local note = BNB.GetNote(id);   if not note then return end
             local newTags = {}
             for _, t in ipairs(note.tags or {}) do
@@ -1562,7 +1641,7 @@ local function RebuildTagChips(strip, tags)
         chip:SetPoint("BOTTOM", strip, "BOTTOM", 0, ROW_PAD + rowY)
         chip._row = row   -- store so ToggleTagStrip can hide/show by row
         chip:Show()
-        tagChips[#tagChips + 1] = chip
+        ed.tagChips[#ed.tagChips + 1] = chip
         x = x + chipW + CHIP_PAD
     end
 
@@ -1605,24 +1684,24 @@ local function RebuildTagChips(strip, tags)
             -- Also clear the badge and reset collapsed state so a single-row
             -- strip never gets stuck in a visually collapsed state.
             if strip._hiddenLbl then strip._hiddenLbl:Hide() end
-            if _tagStripCollapsed then
-                _tagStripCollapsed = false
+            if ed.tagStripCollapsed then
+                ed.tagStripCollapsed = false
                 if strip._toggleTx then
                     strip._toggleTx:SetTexture(ASSETS_TAG .. "UI\\ui-tags-open")
                 end
                 -- Ensure all chips visible and strip at full height
-                for _, chip in ipairs(tagChips) do chip:Show() end
+                for _, chip in ipairs(ed.tagChips) do chip:Show() end
                 strip:SetHeight((strip._numRows or 1) * CHIP_ROW_H)
             end
         end
     end
 end
 
-local function BuildTagStrip(parent, toolbarFrame)
+local function BuildTagStrip(ed, parent, toolbarFrame)
     local strip = CreateFrame("Frame", nil, parent)
     strip:SetHeight(TAG_STRIP_H)
-    strip:SetPoint("BOTTOMLEFT",  Foot(parent), "BOTTOMLEFT",  0, TOOLBAR_H)
-    strip:SetPoint("BOTTOMRIGHT", Foot(parent), "BOTTOMRIGHT", -1, TOOLBAR_H)
+    strip:SetPoint("BOTTOMLEFT",  Foot(ed, parent), "BOTTOMLEFT",  0, TOOLBAR_H)
+    strip:SetPoint("BOTTOMRIGHT", Foot(ed, parent), "BOTTOMRIGHT", -1, TOOLBAR_H)
 
     -- Sep anchors to the strip's top so it moves up as the strip grows
     local sep = BNB.CreateNoteRule(parent)
@@ -1637,9 +1716,9 @@ local function BuildTagStrip(parent, toolbarFrame)
     local _resizeTimer = nil
     strip:SetScript("OnSizeChanged", function(self, w, h)
         -- Always reanchor body scroll to match current strip height
-        local bs = BNB._editorBodyScroll
+        local bs = ed.bodyScroll
         if bs then
-            bs:SetPoint("BOTTOMRIGHT", Foot(parent), "BOTTOMRIGHT", -22,
+            bs:SetPoint("BOTTOMRIGHT", Foot(ed, parent), "BOTTOMRIGHT", -22,
                 TOOLBAR_H + self:GetHeight() + PAD)
         end
         -- If width changed, debounce a chip rebuild
@@ -1648,7 +1727,7 @@ local function BuildTagStrip(parent, toolbarFrame)
             if _resizeTimer then _resizeTimer:Cancel() end
             _resizeTimer = C_Timer.NewTimer(0.05, function()
                 _resizeTimer = nil
-                if BNB.RefreshTagStrip then BNB.RefreshTagStrip() end
+                if BNB.RefreshTagStrip then BNB.RefreshTagStrip(ed) end
             end)
         end
     end)
@@ -1666,7 +1745,7 @@ local function BuildTagStrip(parent, toolbarFrame)
     BNB.AddPlaceholder(addEb, L["TAG_ADD_HINT"], 0.55, 0.55, 0.55)
 
     addEb:SetScript("OnEnterPressed", function(self)
-        local id = BNB._currentNoteID; if not id then return end
+        local id = ed.noteID; if not id then return end
         local note = BNB.GetNote(id);   if not note then return end
         local text = self._showingPlaceholder and "" or (self:GetText():match("^%s*(.-)%s*$") or "")
         if text == "" then self:ClearFocus(); return end
@@ -1704,7 +1783,7 @@ local function BuildTagStrip(parent, toolbarFrame)
     local ASSETS = "Interface\\AddOns\\BigNoteBox\\Assets\\"
     local toggleBtn = CreateFrame("Button", nil, parent)
     toggleBtn:SetSize(18, 18)
-    toggleBtn:SetPoint("BOTTOMRIGHT", Foot(parent), "BOTTOMRIGHT", -24, TOOLBAR_H + 2)
+    toggleBtn:SetPoint("BOTTOMRIGHT", Foot(ed, parent), "BOTTOMRIGHT", -24, TOOLBAR_H + 2)
 
     local toggleTx = toggleBtn:CreateTexture(nil, "ARTWORK")
     toggleTx:SetAllPoints()
@@ -1724,23 +1803,23 @@ local function BuildTagStrip(parent, toolbarFrame)
 
     toggleBtn:SetScript("OnEnter", function()
         GameTooltip:SetOwner(toggleBtn, "ANCHOR_TOP")
-        GameTooltip:AddLine(_tagStripCollapsed and L["NE_EXPAND_TAGS_TIP"] or L["NE_COLLAPSE_TAGS_TIP"], 1, 1, 1)
+        GameTooltip:AddLine(ed.tagStripCollapsed and L["NE_EXPAND_TAGS_TIP"] or L["NE_COLLAPSE_TAGS_TIP"], 1, 1, 1)
         GameTooltip:Show()
     end)
     toggleBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
     toggleBtn:SetScript("OnClick", function()
-        if BNB.ToggleTagStrip then BNB.ToggleTagStrip() end
+        if BNB.ToggleTagStrip then BNB.ToggleTagStrip(ed) end
     end)
     strip._toggleBtn = toggleBtn
     strip._toggleTx  = toggleTx
 
-    tagStripFrame = strip
+    Put(ed, "tagStrip", strip)
 
     -- Register chip rebuild as a skin backdrop callback so chips recolour
     -- immediately when the user changes preset or brightness in config.
     if BigNoteBoxDB and BigNoteBoxDB.skinMode and BNB.RegisterSkinBackdrop then
         BNB.RegisterSkinBackdrop(function()
-            if BNB.RefreshTagStrip then BNB.RefreshTagStrip() end
+            if BNB.RefreshTagStrip then BNB.RefreshTagStrip(ed) end
         end)
     end
 
@@ -1750,12 +1829,12 @@ end
 -- Public: toggle tag strip between full height and one-row-collapsed height.
 -- Collapsed = first row only remains visible; chips on rows 2+ are hidden.
 -- The toggle TGA swaps between open/close icons.
-local function ApplyTagStripCollapse(strip, collapsed)
+local function ApplyTagStripCollapse(ed, strip, collapsed)
     if not strip then return end
     if collapsed then
         -- Hide all chips on row 2+ and count them
         local hiddenCount = 0
-        for _, chip in ipairs(tagChips) do
+        for _, chip in ipairs(ed.tagChips) do
             if chip._row and chip._row > 1 then
                 chip:Hide()
                 hiddenCount = hiddenCount + 1
@@ -1781,7 +1860,7 @@ local function ApplyTagStripCollapse(strip, collapsed)
         end
     else
         -- Show everything
-        for _, chip in ipairs(tagChips) do chip:Show() end
+        for _, chip in ipairs(ed.tagChips) do chip:Show() end
         if strip._addInput and (strip._numRows or 1) < (MAX_TAGS) then
             strip._addInput:Show()
         end
@@ -1791,77 +1870,89 @@ local function ApplyTagStripCollapse(strip, collapsed)
     end
 end
 
-function BNB.ToggleTagStrip()
-    local strip = tagStripFrame
+function BNB.ToggleTagStrip(ed)
+    ed = Ed(ed)
+    local strip = ed and ed.tagStrip
     if not strip then return end
-    _tagStripCollapsed = not _tagStripCollapsed
-    local sep = BNB._editorTagStripSep
+    ed.tagStripCollapsed = not ed.tagStripCollapsed
+    local sep = ed.tagStripSep
 
-    ApplyTagStripCollapse(strip, _tagStripCollapsed)
+    ApplyTagStripCollapse(ed, strip, ed.tagStripCollapsed)
 
     if sep then sep:Show() end
-    local bs = BNB._editorBodyScroll
+    local bs = ed.bodyScroll
     if bs then
-        bs:SetPoint("BOTTOMRIGHT", BNB.editorPane, "BOTTOMRIGHT", -22,
+        bs:SetPoint("BOTTOMRIGHT", ed.pane, "BOTTOMRIGHT", -22,
             TOOLBAR_H + strip:GetHeight() + PAD)
     end
     if strip._toggleTx then
         strip._toggleTx:SetTexture(ASSETS_TAG ..
-            (_tagStripCollapsed and "UI\\ui-tags-close" or "UI\\ui-tags-open"))
+            (ed.tagStripCollapsed and "UI\\ui-tags-close" or "UI\\ui-tags-open"))
     end
 end
 
 -- The open note's chips follow its tag changes, wherever they come from (the
 -- strip itself, the Tag Manager, a history restore; ARCH-02). Once per frame.
-BNB.RegisterMessage("NoteEditor", "NoteChanged", function(_, id, fields)
-    if id ~= BNB._currentNoteID or not fields then return end
-    local touched = fields.tags ~= nil
+-- Whether a NoteChanged fields table sets or clears field key
+local function Touched(fields, key)
+    if fields[key] ~= nil then return true end
     for _, k in ipairs(fields._clear or {}) do
-        if k == "tags" then touched = true end
+        if k == key then return true end
     end
-    if touched then BNB.Debounce("editorTagStrip", 0, BNB.RefreshTagStrip) end
+    return false
+end
+-- ed's chips redrawn on the next frame (one debounce key and function per editor)
+local function RefreshTagsLater(ed)
+    if not ed._refreshTags then
+        ed._refreshTags = function() BNB.RefreshTagStrip(ed) end
+    end
+    BNB.Debounce(Editor.Key(ed, "editorTagStrip"), 0, ed._refreshTags)
+end
+
+BNB.RegisterMessage("NoteEditor", "NoteChanged", function(_, id, fields)
+    if not fields or not Touched(fields, "tags") then return end
+    EachEditor(function(ed) if ed.noteID == id then RefreshTagsLater(ed) end end)
 end)
 -- A tag's colour changed (ALL-106, Core/TagColors.lua): the chips repaint
 BNB.RegisterMessage("NoteEditor", "TagColorChanged", function()
-    BNB.Debounce("editorTagStrip", 0, BNB.RefreshTagStrip)
+    EachEditor(RefreshTagsLater)
 end)
 
 -- The open note's title colour changed (Note Settings, New note): the editor
 -- title follows it (ALL-260)
 BNB.RegisterMessage("NoteEditorTitleColor", "NoteChanged", function(_, id, fields)
-    if id ~= BNB._currentNoteID or not fields or not BNB._editorTitle then return end
-    local touched = fields.titleColor ~= nil
-    for _, k in ipairs(fields._clear or {}) do
-        if k == "titleColor" then touched = true end
-    end
-    if not touched then return end
+    if not fields or not Touched(fields, "titleColor") then return end
     local note = BNB.GetNote(id)
-    BNB._editorTitle:SetRealColor(note and note.titleColor)
+    EachEditor(function(ed)
+        if ed.noteID == id and ed.title then ed.title:SetRealColor(note and note.titleColor) end
+    end)
 end)
 
 -- The tl;dr line above the title (ALL-372): shown while the tl;dr module
 -- and its "Above the note title" box are on: the note's tl;dr with the edit
 -- icon, or a faint "Add a tl;dr" with the add icon (no icon, no click on a
 -- locked note). The title box grows by the line, the title moves down
-function BNB._FitEditorTldr()
-    local line, bg = BNB._editorTldr, BNB._editorTitleBg
+function BNB._FitEditorTldr(ed)
+    ed = Ed(ed)
+    local line, bg = ed and ed.tldr, ed and ed.titleBg
     if not (line and bg) then return end
     local fs = line._fs
     local iconW = line._icon:IsShown() and 16 or 0
-    local room = math.max(20, (bg:GetWidth() or 0) - 16 - iconW - titleLeft)
+    local room = math.max(20, (bg:GetWidth() or 0) - 16 - iconW - ed.titleLeft)
     local w = math.min(fs:GetUnboundedStringWidth() + 2, room)
     fs:SetWidth(w)
     line:SetWidth(math.max(1, w + iconW))
 end
 
-function BNB.RefreshEditorTldr()
-    local line, bg = BNB._editorTldr, BNB._editorTitleBg
+function BNB.RefreshEditorTldr(ed)
+    ed = Ed(ed)
+    local line, bg = ed and ed.tldr, ed and ed.titleBg
     if not line or not bg then return end
-    local note = BNB._currentNoteID and BNB.GetNote(BNB._currentNoteID)
+    local note = ed.noteID and BNB.GetNote(ed.noteID)
     local on = note and BNB.TldrShows("tldrUnderTitle")
     if on then
         local t = BNB.NoteTldr(note)
-        local canEdit = not BNB._editorLocked
+        local canEdit = not ed.locked
         line._has = t ~= nil
         if t then
             line._fs:SetText(string.format(L["NE_TLDR_FMT"], t))
@@ -1878,16 +1969,16 @@ function BNB.RefreshEditorTldr()
         line:EnableMouse(canEdit)
         -- Hidden under the open edit box (a save while editing refreshes too)
         line:SetShown(not line._editing)
-        BNB._FitEditorTldr()
+        BNB._FitEditorTldr(ed)
     else
         line:Hide()
-        if BNB._CancelTldrEdit then BNB._CancelTldrEdit() end
+        if ed.cancelTldr then ed.cancelTldr() end
     end
-    titleTop = on and -TLDR_LINE_H or 0
+    ed.titleTop = on and -TLDR_LINE_H or 0
     bg:SetHeight(on and TITLE_H + TLDR_LINE_H or TITLE_H)
     -- The note icon is sized by the block's height, so it follows the tl;dr
     -- line; it places the title (PlaceTitle) itself
-    BNB._SyncEditorNoteIcon()
+    BNB._SyncEditorNoteIcon(ed)
 end
 
 -- The note icon left of the tl;dr and title (explorer view, a note open):
@@ -1896,10 +1987,12 @@ end
 -- tl;dr refresh (note load, lock), from ApplySplit (view switches) and when
 -- the open note changes
 local EDITOR_ICON_PAD = 4
-function BNB._SyncEditorNoteIcon()
-    local host, bg = BNB._editorNoteIcon, BNB._editorTitleBg
+function BNB._SyncEditorNoteIcon(ed)
+    ed = Ed(ed)
+    local host, bg = ed and ed.noteIcon, ed and ed.titleBg
     if not (host and bg) then return end
-    local note = BNB._currentNoteID and BNB.GetNote(BNB._currentNoteID)
+    local note = ed.noteID and BNB.GetNote(ed.noteID)
+    -- The main window shows it in the explorer view only
     local on = note and BNB.Explorer and BNB.Explorer.Mode() == "note"
     if on then
         local size = math.max(16, bg:GetHeight() - EDITOR_ICON_PAD * 2)
@@ -1909,57 +2002,57 @@ function BNB._SyncEditorNoteIcon()
         host:EnableMouse(not note.system)   -- system notes have no Note Settings
         host:Show()
         BNB.PaintNoteIcon(host, host._icon, note, size)
-        titleLeft = size + EDITOR_ICON_PAD + 6
+        ed.titleLeft = size + EDITOR_ICON_PAD + 6
     else
         host:Hide()
-        titleLeft = 0
+        ed.titleLeft = 0
     end
-    PlaceTitle()
-    BNB._FitEditorTldr()
+    PlaceTitle(ed)
+    BNB._FitEditorTldr(ed)
 end
 
 -- The open note's icon, frame or border changed: repaint it
 BNB.RegisterMessage("NoteEditorIcon", "NoteChanged", function(_, id)
-    if id == BNB._currentNoteID and BNB._editorNoteIcon and BNB._editorNoteIcon:IsShown() then
-        BNB._SyncEditorNoteIcon()
-    end
+    EachEditor(function(ed)
+        if id == ed.noteID and ed.noteIcon and ed.noteIcon:IsShown() then
+            BNB._SyncEditorNoteIcon(ed)
+        end
+    end)
 end)
 
 BNB.RegisterMessage("NoteEditorTldr", "NoteChanged", function(_, id, fields)
-    if id ~= BNB._currentNoteID or not fields then return end
-    local touched = fields.tldr ~= nil
-    for _, k in ipairs(fields._clear or {}) do
-        if k == "tldr" then touched = true end
-    end
-    if touched then BNB.RefreshEditorTldr() end
+    if not fields or not Touched(fields, "tldr") then return end
+    EachEditor(function(ed) if ed.noteID == id then BNB.RefreshEditorTldr(ed) end end)
 end)
-BNB.RegisterMessage("NoteEditorTldrSettings", "TldrSettings", function() BNB.RefreshEditorTldr() end)
+BNB.RegisterMessage("NoteEditorTldrSettings", "TldrSettings", function() EachEditor(BNB.RefreshEditorTldr) end)
 -- A token in the tl;dr ({{gold}}, {{item:id}} loading) changed (ALL-481)
-BNB.RegisterMessage("NoteEditorTldrTokens", "TokensChanged", function() BNB.RefreshEditorTldr() end)
+BNB.RegisterMessage("NoteEditorTldrTokens", "TokensChanged", function() EachEditor(BNB.RefreshEditorTldr) end)
 -- The line's width follows the font (BNBFontNormalSmall follows the UI font)
 BNB.RegisterMessage("NoteEditorTldrFont", "UIFontChanged", function()
-    C_Timer.After(0, function() if BNB._FitEditorTldr then BNB._FitEditorTldr() end end)
+    C_Timer.After(0, function() EachEditor(BNB._FitEditorTldr) end)
 end)
 
--- Public: rebuild chips for current note
-function BNB.RefreshTagStrip()
-    if not tagStripFrame then return end
-    local id   = BNB._currentNoteID
+-- Public: rebuild chips for the editor's note (ed nil = the active editor)
+function BNB.RefreshTagStrip(ed)
+    ed = Ed(ed)
+    local strip = ed and ed.tagStrip
+    if not strip then return end
+    local id   = ed.noteID
     local note = id and BNB.GetNote(id)
-    RebuildTagChips(tagStripFrame, note and note.tags or {})
+    RebuildTagChips(ed, strip, note and note.tags or {})
     -- Reapply collapsed state so chips on rows 2+ stay hidden if toggled
-    if _tagStripCollapsed then
-        ApplyTagStripCollapse(tagStripFrame, true)
-        local bs = BNB._editorBodyScroll
+    if ed.tagStripCollapsed then
+        ApplyTagStripCollapse(ed, strip, true)
+        local bs = ed.bodyScroll
         if bs then
-            bs:SetPoint("BOTTOMRIGHT", BNB.editorPane, "BOTTOMRIGHT", -22,
+            bs:SetPoint("BOTTOMRIGHT", ed.pane, "BOTTOMRIGHT", -22,
                 TOOLBAR_H + CHIP_ROW_H + PAD)
         end
     else
-        local bs = BNB._editorBodyScroll
+        local bs = ed.bodyScroll
         if bs then
-            bs:SetPoint("BOTTOMRIGHT", BNB.editorPane, "BOTTOMRIGHT", -22,
-                TOOLBAR_H + tagStripFrame:GetHeight() + PAD)
+            bs:SetPoint("BOTTOMRIGHT", ed.pane, "BOTTOMRIGHT", -22,
+                TOOLBAR_H + strip:GetHeight() + PAD)
         end
     end
 end
@@ -1971,19 +2064,25 @@ end
 --------------------------------------------------------------------------------
 -- Hover cursor kind for the editor's text frames (BNB.SetHoverCursor): the
 -- lock while the open note is locked (ALL-95, ALL-239)
-function BNB.EditorLockKind() if BNB._editorLocked then return "lock" end end
+-- Each editor's frames get their own (ed.lockKind)
+local function LockKindOf(ed)
+    if not ed.lockKind then
+        ed.lockKind = function() if ed.locked then return "lock" end end
+    end
+    return ed.lockKind
+end
 
 -- A system note (ALL-511) is read only: the buttons that would change it,
 -- stick it, give it attachments or tasks, share or send it are off. Duplicate
 -- and Copy stay (a copy is a normal note). The formatting toolbar's right
 -- side is set again on every load (LoadNoteInEditor, before this runs); the
 -- action bar buttons are put back here.
-local function ApplySystemNote()
-    local id   = BNB._currentNoteID
+local function ApplySystemNote(ed)
+    local id   = ed.noteID
     local note = id and BNB.GetNote(id)
     local sys  = note ~= nil and note.system ~= nil
-    for _, b in ipairs({ BNB._editorPinBtn, BNB._editorRefBoxBtn, BNB._editorTasksBtn, BNB._editorSendBtn,
-                         BNB._editorSitBtn }) do
+    for _, b in ipairs({ ed.pinBtn, ed.refBoxBtn, ed.tasksBtn, ed.sendBtn,
+                         ed.sitBtn }) do
         if sys then
             b:SetEnabled(false); b:SetAlpha(0.35); b._sysOff = true
         elseif b._sysOff then
@@ -1991,39 +2090,39 @@ local function ApplySystemNote()
         end
     end
     if sys then
-        for _, b in ipairs({ BNB._wysiwygShareBtn, BNB._wysiwygCopyMoveBtn, BNB._wysiwygAlarmBtn,
-                             BNB._wysiwygHistoryBtn, BNB._wysiwygRestoreBtn, BNB._wysiwygNoteSetBtn }) do
+        for _, b in ipairs({ ed.wyShareBtn, ed.wyCopyMoveBtn, ed.wyAlarmBtn,
+                             ed.wyHistoryBtn, ed.wyRestoreBtn, ed.wyNoteSetBtn }) do
             b:SetIconEnabled(false)
         end
     end
     -- Share, Copy/Move, Alarm, History and Restore are set again by their own
     -- refreshes on every note load; Note settings has none, so it is turned
     -- back on here (ALL-549: it stayed grey after a system note until /reload).
-    local ns = BNB._wysiwygNoteSetBtn
+    local ns = ed.wyNoteSetBtn
     if ns then
         if sys then ns._sysOff = true
         elseif ns._sysOff then ns:SetIconEnabled(true); ns._sysOff = nil end
     end
 end
 
-local function SetEditorLocked(locked)
-    BNB._editorLocked = locked
+local function SetEditorLocked(ed, locked)
+    Put(ed, "locked", locked)
 
-    if BNB._editorTitle then
-        BNB._editorTitle:SetEnabled(not locked)
+    if ed.title then
+        ed.title:SetEnabled(not locked)
     end
-    if BNB._editorBody then
-        BNB._editorBody:SetEnabled(not locked)
+    if ed.body then
+        ed.body:SetEnabled(not locked)
         local a = locked and 0.55 or 1
-        pcall(function() BNB._editorBody:SetAlpha(a) end)
+        pcall(function() ed.body:SetAlpha(a) end)
     end
 
-    local toolbar = BNB._editorToolbar
+    local toolbar = ed.toolbar
     if toolbar then
         -- Lock button: always visible.
         -- lock.tga   = note is locked (current state)
         -- unlock.tga = note is unlocked (current state)
-        local id2      = BNB._currentNoteID
+        local id2      = ed.noteID
         local note2    = id2 and BNB.GetNote(id2)
         local noteLocked = note2 and NoteIsLocked(note2)
         if toolbar._lockBtn then
@@ -2037,11 +2136,12 @@ local function SetEditorLocked(locked)
         -- (no change needed — pinBtn has no SetShown call here)
 
         -- Only save and delete are greyed when locked
+        local saveBtn = ed.saveBtn
         if toolbar._saveBtn then
-            saveBtn._showsDirty = (not locked and BNB._dirty == true)
-            saveBtn:SetEnabled(not locked and BNB._dirty == true)
-            saveBtn:SetAlpha((not locked and BNB._dirty == true) and 1.0 or BNB.DimAlpha(0.4))
-            pcall(function() saveBtn._tx:SetDesaturated(locked or not BNB._dirty) end)
+            saveBtn._showsDirty = (not locked and ed.dirty == true)
+            saveBtn:SetEnabled(not locked and ed.dirty == true)
+            saveBtn:SetAlpha((not locked and ed.dirty == true) and 1.0 or BNB.DimAlpha(0.4))
+            pcall(function() saveBtn._tx:SetDesaturated(locked or not ed.dirty) end)
         end
         if toolbar._delBtn then toolbar._delBtn:SetIconEnabled(not locked) end
         -- dup, copy, pin, send -- always active regardless of lock state
@@ -2049,81 +2149,84 @@ local function SetEditorLocked(locked)
     -- Undo/redo buttons must also dim when the note is locked
     if BNB._refreshUndoButtons then BNB._refreshUndoButtons() end
     RefreshFocusButton()
-    RefreshMarkupWarn()   -- a locked note is never repaired (ALL-277)
+    RefreshMarkupWarn(ed)   -- a locked note is never repaired (ALL-277)
     -- tl;dr line: no add / edit icon on a locked note, an open edit box closes
-    if locked and BNB._CancelTldrEdit then BNB._CancelTldrEdit() end
-    BNB.RefreshEditorTldr()
-    ApplySystemNote()
+    if locked and ed.cancelTldr then ed.cancelTldr() end
+    BNB.RefreshEditorTldr(ed)
+    ApplySystemNote(ed)
 end
 
 --------------------------------------------------------------------------------
 -- LOAD NOTE IN EDITOR
+-- ed = the editor to load it into (nil = the active one). It does not make
+-- id the editor's note: the caller does that (SelectNote, Editor.SetCurrent)
 --------------------------------------------------------------------------------
-function BNB.LoadNoteInEditor(id)
-    local note       = id and BNB.GetNote(id)
-    RefreshRichBadge(note)
-    local emptyState = BNB._editorEmptyState
-    local titleBg    = BNB._editorTitleBg
-    local titleEb    = BNB._editorTitle
-    local bodyEb     = BNB._editorBody
-    local toolbar    = BNB._editorToolbar
-    local titleUl    = BNB._editorTitleUnderline
-    local tsStrip    = BNB._editorTimestamp
+-- No note: the empty page, every note part hidden
+local function ShowEmptyEditor(ed)
+    if ed.emptyState     then ed.emptyState:Show()     end
+    if ed.titleBg        then ed.titleBg:Hide()        end
+    if ed.titleUnderline then ed.titleUnderline:Hide() end
+    if ed.timestamp      then ed.timestamp:Hide()      end
+    if ed.statusBar      then ed.statusBar:Hide()      end
 
-    if not note then
-        if emptyState then emptyState:Show() end
-        if titleBg    then titleBg:Hide()    end
-        if titleUl    then titleUl:Hide()    end
-        if tsStrip    then tsStrip:Hide()    end
-        if BNB._editorStatusBar   then BNB._editorStatusBar:Hide()   end
-
-        if BNB._editorStatsStrip  then BNB._editorStatsStrip:Hide()  end
-        if BNB._editorMarkupWarn  then BNB._editorMarkupWarn:Hide()  end
-        if BNB._editorBodyScroll  then BNB._editorBodyScroll:Hide()  end
-        if BNB._editorRenderScroll then BNB._editorRenderScroll:Hide() end
-        if BNB._editorRenderFrame  then BNB._editorRenderFrame:Hide()  end
-        if BNB._editorMarkupBar    then BNB._editorMarkupBar:Hide()    end
-        if BNB._editorRichTabs     then BNB._editorRichTabs:Hide()     end
-        BNB._editorInViewMode = false
-        BNB._viewModeGen = (BNB._viewModeGen or 0) + 1
-        if BNB._editorTagStrip    then BNB._editorTagStrip:Hide()    end
-        if BNB._editorTagStripSep then BNB._editorTagStripSep:Hide() end
-        if BNB._editorTagStrip and BNB._editorTagStrip._toggleBtn then
-            BNB._editorTagStrip._toggleBtn:Hide()
-            if BNB._editorTagStrip._hiddenLbl then
-                BNB._editorTagStrip._hiddenLbl:Hide()
-            end
+    if ed.statsStrip   then ed.statsStrip:Hide()   end
+    if ed.markupWarn   then ed.markupWarn:Hide()   end
+    if ed.bodyScroll   then ed.bodyScroll:Hide()   end
+    if ed.renderScroll then ed.renderScroll:Hide() end
+    if ed.renderFrame  then ed.renderFrame:Hide()  end
+    if ed.markupBar    then ed.markupBar:Hide()    end
+    if ed.richTabs     then ed.richTabs:Hide()     end
+    Put(ed, "inViewMode", false)
+    ed.viewModeGen = ed.viewModeGen + 1
+    if ed.tagStrip    then ed.tagStrip:Hide()    end
+    if ed.tagStripSep then ed.tagStripSep:Hide() end
+    if ed.tagStrip and ed.tagStrip._toggleBtn then
+        ed.tagStrip._toggleBtn:Hide()
+        if ed.tagStrip._hiddenLbl then
+            ed.tagStrip._hiddenLbl:Hide()
         end
-        if toolbar    then toolbar:Hide()    end
-        if BNB._editorWysiwygBar then BNB._editorWysiwygBar:Hide() end
-        BNB.Editor.SetCurrent(nil)
-        BNB.Editor.SetDirty(false)
-        BNB.UpdateSaveButtonState()
-        if BNB.RichPreview then BNB.RichPreview.OnNoteCleared() end
-        return
     end
+    if ed.toolbar    then ed.toolbar:Hide()    end
+    if ed.wysiwygBar then ed.wysiwygBar:Hide() end
+    BNB.Editor.SetCurrent(nil, ed)
+    BNB.Editor.SetDirty(false, ed)
+    BNB.UpdateSaveButtonState(ed)
+    if BNB.RichPreview then BNB.RichPreview.OnNoteCleared() end
+end
 
-    if emptyState then emptyState:Hide() end
-    if titleBg    then titleBg:Show()    end
-    if titleUl    then titleUl:Show()    end
-    if BNB._editorBodyScroll  then BNB._editorBodyScroll:Show()  end
+function BNB.LoadNoteInEditor(id, ed)
+    ed = Ed(ed)
+    if not ed then return end
+    local note       = id and BNB.GetNote(id)
+    RefreshRichBadge(ed, note)
+    local titleEb    = ed.title
+    local bodyEb     = ed.body
+    local toolbar    = ed.toolbar
+    local tsStrip    = ed.timestamp
+
+    if not note then ShowEmptyEditor(ed); return end
+
+    if ed.emptyState     then ed.emptyState:Hide()     end
+    if ed.titleBg        then ed.titleBg:Show()        end
+    if ed.titleUnderline then ed.titleUnderline:Show() end
+    if ed.bodyScroll  then ed.bodyScroll:Show()  end
     -- Respect collapsed state; always show the toggle button
-    if BNB._editorTagStrip then
-        if _tagStripCollapsed then
-            BNB._editorTagStrip:Hide()
-            if BNB._editorTagStripSep then BNB._editorTagStripSep:Hide() end
+    if ed.tagStrip then
+        if ed.tagStripCollapsed then
+            ed.tagStrip:Hide()
+            if ed.tagStripSep then ed.tagStripSep:Hide() end
         else
-            BNB._editorTagStrip:Show()
-            if BNB._editorTagStripSep then BNB._editorTagStripSep:Show() end
+            ed.tagStrip:Show()
+            if ed.tagStripSep then ed.tagStripSep:Show() end
         end
-        if BNB._editorTagStrip._toggleBtn then
-            BNB._editorTagStrip._toggleBtn:Show()
+        if ed.tagStrip._toggleBtn then
+            ed.tagStrip._toggleBtn:Show()
         end
     end
     if toolbar    then toolbar:Show()    end
 
     -- Show/hide wysiwyg bar per persisted setting
-    local wyBar = BNB._editorWysiwygBar
+    local wyBar = ed.wysiwygBar
     if wyBar then
         local db2 = BigNoteBoxDB
         if db2 and db2.wysiwygBarVisible ~= false then
@@ -2133,10 +2236,11 @@ function BNB.LoadNoteInEditor(id)
         end
     end
 
-    BNB.Editor.SetDirty(false)
+    BNB.Editor.SetDirty(false, ed)
 
     -- Cancel any pending snapshot timers for the previous note before resetting.
-    local prevID = BNB._currentNoteID  -- still the old ID at this point in LoadNoteInEditor
+    local prevID = ed.noteID  -- still the old ID at this point in LoadNoteInEditor
+    local _undoTimers, _undoForced = ed.undoTimers, ed.undoForced
     if prevID then
         if _undoTimers[prevID] then _undoTimers[prevID]:Cancel(); _undoTimers[prevID] = nil end
         if _undoForced[prevID] then _undoForced[prevID]:Cancel(); _undoForced[prevID] = nil end
@@ -2149,8 +2253,8 @@ function BNB.LoadNoteInEditor(id)
     if BNB._refreshUndoButtons    then BNB._refreshUndoButtons()    end
     if BNB._refreshWysiwygFont    then BNB._refreshWysiwygFont()    end
     if BNB.SyncHistoryNoteBtnState then BNB.SyncHistoryNoteBtnState() end
-    if BNB._wysiwygRestoreBtn  then BNB._wysiwygRestoreBtn:SetIconEnabled(true)  end
-    if BNB._wysiwygCopyMoveBtn then BNB._wysiwygCopyMoveBtn:SetIconEnabled(true) end
+    if ed.wyRestoreBtn  then ed.wyRestoreBtn:SetIconEnabled(true)  end
+    if ed.wyCopyMoveBtn then ed.wyCopyMoveBtn:SetIconEnabled(true) end
 
     -- Timestamps + creation coordinates
     if tsStrip then
@@ -2180,42 +2284,42 @@ function BNB.LoadNoteInEditor(id)
                            short = short }
         tsStrip:SetText(createdStr .. updatedStr .. coords)
         tsStrip:Show()
-        if BNB._editorStatusBar then BNB._editorStatusBar:Show() end
-        FitStatsRow()
+        if ed.statusBar then ed.statusBar:Show() end
+        FitStatsRow(ed)
     end
     -- Enable map button only when the note has coord data
-    if BNB._wysiwygMapBtn then
-        BNB._wysiwygMapBtn:SetIconEnabled(note.coordX ~= nil and note.coordMapID ~= nil)
+    if ed.wyMapBtn then
+        ed.wyMapBtn:SetIconEnabled(note.coordX ~= nil and note.coordMapID ~= nil)
     end
-    if BNB._editorStatsStrip then BNB._editorStatsStrip:Show() end
+    if ed.statsStrip then ed.statsStrip:Show() end
 
     -- The note's font, size, outline and alignment (BNB.ApplyEditorFonts:
     -- through a font family, so Korean / Chinese draw and changes show, ALL-619)
-    BNB.ApplyEditorFonts()
+    BNB.ApplyEditorFonts(ed)
 
     if titleEb then
         titleEb:SetRealColor(note.titleColor)   -- the note's title colour (ALL-260)
         titleEb:SetRealText(note.title or "")
     end
-    BNB.RefreshEditorTldr()
+    BNB.RefreshEditorTldr(ed)
     if bodyEb  then
         bodyEb:SetRealText(note.body or "")
-        if BNB._editorBodyScroll then
-            BNB._editorBodyScroll:SetVerticalScroll(0)
-            if BNB._editorBodyScroll.UpdateScrollbar then
-                BNB._editorBodyScroll:UpdateScrollbar()
+        if ed.bodyScroll then
+            ed.bodyScroll:SetVerticalScroll(0)
+            if ed.bodyScroll.UpdateScrollbar then
+                ed.bodyScroll:UpdateScrollbar()
             end
         end
-        UpdateStatsStrip(bodyEb:GetRealText())
+        UpdateStatsStrip(ed, bodyEb:GetRealText())
     end
 
-    if toolbar then BNB.RefreshTagStrip() end
+    if toolbar then BNB.RefreshTagStrip(ed) end
 
-    BNB.Editor.SetDirty(false)
-    BNB.UpdateSaveButtonState()
+    BNB.Editor.SetDirty(false, ed)
+    BNB.UpdateSaveButtonState(ed)
 
     -- Apply lock state
-    SetEditorLocked(NoteIsLocked(note))
+    SetEditorLocked(ed, NoteIsLocked(note))
     -- Sync note list lock icon and RefBox desaturation whenever editor state changes
     if BNB.RefreshNoteList     then BNB.RefreshNoteList()     end
     if BNB.RefreshReferenceBox then BNB.RefreshReferenceBox() end
@@ -2230,26 +2334,26 @@ function BNB.LoadNoteInEditor(id)
         BNB._justCreatedNoteID = nil
 
         if openInEditor then
-            if BNB._editorMarkupBar then BNB._editorMarkupBar:Show() end
-            if BNB._editorRenderScroll then BNB._editorRenderScroll:Hide() end
-            if BNB._editorRenderFrame  then BNB._editorRenderFrame:Hide()  end
-            if BNB._editorBodyScroll   then BNB._editorBodyScroll:Show()   end
-            BNB._editorInViewMode = false
-            BNB.AM_RefreshTabs()
-            BNB.UpdateBodyTopAnchor()
+            if ed.markupBar then ed.markupBar:Show() end
+            if ed.renderScroll then ed.renderScroll:Hide() end
+            if ed.renderFrame  then ed.renderFrame:Hide()  end
+            if ed.bodyScroll   then ed.bodyScroll:Show()   end
+            Put(ed, "inViewMode", false)
+            BNB.AM_RefreshTabs(ed)
+            BNB.UpdateBodyTopAnchor(ed)
         else
-            if BNB._editorMarkupBar then BNB._editorMarkupBar:Hide() end
-            BNB.AM_RefreshTabs()
-            BNB.UpdateBodyTopAnchor()
-            BNB.AM_EnterViewMode(id)
+            if ed.markupBar then ed.markupBar:Hide() end
+            BNB.AM_RefreshTabs(ed)
+            BNB.UpdateBodyTopAnchor(ed)
+            BNB.AM_EnterViewMode(id, ed)
         end
     else
-        if BNB._editorMarkupBar    then BNB._editorMarkupBar:Hide()    end
-        if BNB._editorRenderScroll then BNB._editorRenderScroll:Hide() end
-        if BNB._editorRenderFrame  then BNB._editorRenderFrame:Hide()  end
-        if BNB._editorBodyScroll   then BNB._editorBodyScroll:Show()   end
-        BNB.AM_RefreshTabs()
-        BNB.UpdateBodyTopAnchor()
+        if ed.markupBar    then ed.markupBar:Hide()    end
+        if ed.renderScroll then ed.renderScroll:Hide() end
+        if ed.renderFrame  then ed.renderFrame:Hide()  end
+        if ed.bodyScroll   then ed.bodyScroll:Show()   end
+        BNB.AM_RefreshTabs(ed)
+        BNB.UpdateBodyTopAnchor(ed)
     end
 
     -- Notify live preview of note selection (rich or not)
@@ -2261,11 +2365,14 @@ end
 --------------------------------------------------------------------------------
 -- PUBLIC: refresh lock state for current note (called when global lock changes)
 --------------------------------------------------------------------------------
-function BNB.RefreshEditorLock()
-    local id   = BNB._currentNoteID
-    local note = id and BNB.GetNote(id)
-    if not note then return end
-    SetEditorLocked(NoteIsLocked(note))
+-- Every editor (the global lock is shared); ed = only that one
+function BNB.RefreshEditorLock(ed)
+    local any
+    for _, e in ipairs(IsEd(ed) and { ed } or Editor.All()) do
+        local note = e.noteID and BNB.GetNote(e.noteID)
+        if note then SetEditorLocked(e, NoteIsLocked(note)); any = true end
+    end
+    if not any then return end
     if BNB.RefreshNoteList     then BNB.RefreshNoteList()     end
     if BNB.RefreshReferenceBox then BNB.RefreshReferenceBox() end
 end
@@ -2275,8 +2382,8 @@ end
 -- Sits between WYSIWYG bar and body. Shown only when a rich note is loaded.
 -- Buttons insert rich-note markup tag pairs at the cursor position.
 --------------------------------------------------------------------------------
-local function InsertTagPair(open, close)
-    local eb = BNB._editorBody
+local function InsertTagPair(ed, open, close)
+    local eb = ed.body
     if not eb then return end
     eb:SetFocus()
 
@@ -2301,11 +2408,11 @@ local function InsertTagPair(open, close)
         eb:SetCursorPosition(curStart + #open)
     end
 
-    BNB.MarkDirty()
+    BNB.MarkDirty(ed)
 end
 
-local function InsertTag(tag)
-    local eb = BNB._editorBody
+local function InsertTagInto(ed, tag)
+    local eb = ed.body
     if not eb then return end
     eb:SetFocus()
 
@@ -2315,10 +2422,13 @@ local function InsertTag(tag)
 
     eb:Insert(tag)
     eb:SetCursorPosition(cursor + #tag)
-    BNB.MarkDirty()
+    BNB.MarkDirty(ed)
 end
 
-local function BuildMarkupBar(parent, wysiwygBar)
+local function BuildMarkupBar(ed, parent, wysiwygBar)
+    -- The insert functions handed to the dialogs take only the tag
+    local function InsertTag(tag) InsertTagInto(ed, tag) end
+    local function Pair(open, close) return function() InsertTagPair(ed, open, close) end end
     local bar = CreateFrame("Frame", nil, parent)
     bar:SetPoint("TOPLEFT",  wysiwygBar, "BOTTOMLEFT",  0, 0)
     bar:SetPoint("TOPRIGHT", wysiwygBar, "BOTTOMRIGHT", 0, 0)
@@ -2341,28 +2451,19 @@ local function BuildMarkupBar(parent, wysiwygBar)
     local MkBtn, Divider = BNB.MakeToolbarFactory(bar, PAD)
 
     -- Icons: Dukul's tb-rich-* art (ALL-487): the pilcrow = {p}, "pl" = {p:l}
-    MkBtn("h1", L["NE_MU_H1_TIP"],
-        function() InsertTagPair("{h1}", "{/h1}") end)
-    MkBtn("h2", L["NE_MU_H2_TIP"],
-        function() InsertTagPair("{h2}", "{/h2}") end)
-    MkBtn("h3", L["NE_MU_H3_TIP"],
-        function() InsertTagPair("{h3}", "{/h3}") end)
+    MkBtn("h1", L["NE_MU_H1_TIP"], Pair("{h1}", "{/h1}"))
+    MkBtn("h2", L["NE_MU_H2_TIP"], Pair("{h2}", "{/h2}"))
+    MkBtn("h3", L["NE_MU_H3_TIP"], Pair("{h3}", "{/h3}"))
     Divider()
     -- Underline / strikethrough between the headers and the paragraphs
     -- (Dukul, 2026-10-25; rich notes only, lines by UI/TextLines.lua)
-    MkBtn("tb-underline", L["NE_MU_U_TIP"],
-        function() InsertTagPair("{u}", "{/u}") end)
-    MkBtn("tb-strike", L["NE_MU_S_TIP"],
-        function() InsertTagPair("{s}", "{/s}") end)
+    MkBtn("tb-underline", L["NE_MU_U_TIP"], Pair("{u}", "{/u}"))
+    MkBtn("tb-strike", L["NE_MU_S_TIP"], Pair("{s}", "{/s}"))
     Divider()
-    MkBtn("p",  L["NE_MU_P_TIP"],
-        function() InsertTagPair("{p}", "{/p}") end)
-    MkBtn("pl", L["NE_MU_PL_TIP"],
-        function() InsertTagPair("{p:l}", "{/p}") end)
-    MkBtn("pc", L["NE_MU_PC_TIP"],
-        function() InsertTagPair("{p:c}", "{/p}") end)
-    MkBtn("pr", L["NE_MU_PR_TIP"],
-        function() InsertTagPair("{p:r}", "{/p}") end)
+    MkBtn("p",  L["NE_MU_P_TIP"],  Pair("{p}", "{/p}"))
+    MkBtn("pl", L["NE_MU_PL_TIP"], Pair("{p:l}", "{/p}"))
+    MkBtn("pc", L["NE_MU_PC_TIP"], Pair("{p:c}", "{/p}"))
+    MkBtn("pr", L["NE_MU_PR_TIP"], Pair("{p:r}", "{/p}"))
     MkBtn("br", L["NE_MU_BR_TIP"],
         function() InsertTag("{br}") end)
     Divider()
@@ -2374,7 +2475,7 @@ local function BuildMarkupBar(parent, wysiwygBar)
 
     MkBtn("color", L["NE_MU_COL_TIP"],
         function()
-            local eb = BNB._editorBody
+            local eb = ed.body
             if not eb then return end
             _colPickerActive = true
             _colPickerCancelled = false
@@ -2397,29 +2498,29 @@ local function BuildMarkupBar(parent, wysiwygBar)
                             math.floor(_colPickerR * 255 + 0.5),
                             math.floor(_colPickerG * 255 + 0.5),
                             math.floor(_colPickerB * 255 + 0.5))
-                        InsertTagPair("{col:" .. hex .. "}", "{/col}")
+                        InsertTagPair(ed, "{col:" .. hex .. "}", "{/col}")
                     end)
                 end
             end
         end)
     MkBtn("link", L["NE_INSERT_LINK_TIP"],
-        function() BNB.OpenLnkDialog(InsertTag, BNB.PeekSelection(BNB._editorBody, true)) end)
+        function() BNB.OpenLnkDialog(InsertTag, BNB.PeekSelection(ed.body, true)) end)
     MkBtn("ico", L["NE_INSERT_ICON_TIP"],
         function() BNB.OpenIcoDialog(InsertTag) end)
     MkBtn("img", L["NE_INSERT_IMAGE_TIP"],
         function() BNB.OpenImgDialog(InsertTag) end)
     -- Dividers (Dukul, 2026-10-27): a menu of the Assets\Dividers pictures
     MkBtn("tb-rich-divider", L["NE_INSERT_DIVIDER_TIP"], function(self)
-        BNB.ToggleDividerMenu(self, function() return BNB._editorBody end, InsertTag)
+        BNB.ToggleDividerMenu(self, function() return ed.body end, InsertTag)
     end)
 
     -- Live Preview toggle: the preview-on / -off icon at the right end, does
     -- not advance btnX (ALL-487; a text button until 2026-10-17)
-    local previewBtn = BNB.CreatePreviewButton(bar, "markupPreviewMain", PAD)
+    local previewBtn = BNB.CreatePreviewButton(bar, Editor.Key(ed, "markupPreviewMain"), PAD)
     previewBtn:SetScript("OnClick", function()
         if BNB.RichPreview then BNB.RichPreview.Toggle() end
     end)
-    BNB._markupPreviewBtn = previewBtn
+    Put(ed, "markupPreviewBtn", previewBtn)
 
     bar:Hide()
     return bar
@@ -2431,7 +2532,7 @@ end
 -- Only visible when a rich note is loaded.
 --------------------------------------------------------------------------------
 local TAB_H        = 32   -- height of the Editor/View icon button strip
-local _richTabStrip = nil
+-- Per editor: ed.richTabs = its strip, hung under its window (ed.host)
 
 -- Text tabs (both clients) cut from the game's own UIFrameTabsPaperdollInfo sheet
 -- (64x512, file id 4200159; not shipped with the addon). Blue (Source) is the black tab with the blue
@@ -2617,9 +2718,9 @@ BNB._BottomTabKit = {
     X = FTAB_X, Y = FTAB_Y, GAP = FTAB_GAP, H = FTAB_H, SKIN_H = SKTAB_H,
 }
 
-local function BuildRichTabStrip()
-    if _richTabStrip then return _richTabStrip end
-    local mf = BNB.mainFrame
+local function BuildRichTabStrip(ed)
+    if ed.richTabs then return ed.richTabs end
+    local mf = ed.host
     if not mf then return nil end
 
     local strip = CreateFrame("Frame", nil, mf)
@@ -2636,7 +2737,8 @@ local function BuildRichTabStrip()
     end
     ReAnchor()
     mf:HookScript("OnSizeChanged", function() ReAnchor() end)
-    BNB._reanchorRichTabs = ReAnchor
+    -- The main window's split moves it (ApplySplit, UI/MainWindow.lua)
+    if ed.index == 1 then BNB._reanchorRichTabs = ReAnchor end
 
     -- Fallback tab buttons: icon buttons for the Editor/View toggle (UI/IconButton.lua).
     -- The current mode is drawn at full alpha, the other dimmed (AM_RefreshTabs).
@@ -2677,39 +2779,40 @@ local function BuildRichTabStrip()
     strip:Hide()
 
     editorTab:SetScript("OnClick", function()
-        if BNB.AM_EnterEditMode then BNB.AM_EnterEditMode() end
+        if BNB.AM_EnterEditMode then BNB.AM_EnterEditMode(ed) end
     end)
     viewTab:SetScript("OnClick", function()
         -- Save unsaved changes so View mode renders the latest content
-        if BNB._dirty and BNB.SaveCurrentNote then BNB.SaveCurrentNote() end
-        if BNB.AM_EnterViewMode then BNB.AM_EnterViewMode(BNB._currentNoteID) end
+        if ed.dirty and BNB.SaveCurrentNote then BNB.SaveCurrentNote(ed) end
+        if BNB.AM_EnterViewMode then BNB.AM_EnterViewMode(ed.noteID, ed) end
     end)
 
-    _richTabStrip = strip
-    BNB._editorRichTabs = strip
+    Put(ed, "richTabs", strip)
     return strip
 end
 
 --------------------------------------------------------------------------------
--- PUBLIC: Rich mode enter/exit
+-- PUBLIC: Rich mode enter/exit (ed = the editor, nil = the active one)
 --------------------------------------------------------------------------------
-function BNB.AM_RefreshTabs()
-    local strip = BNB._editorRichTabs or _richTabStrip
+function BNB.AM_RefreshTabs(ed)
+    ed = Ed(ed)
+    local strip = ed and ed.richTabs
     if not strip then return end
-    local note  = BNB._currentNoteID and BNB.GetNote(BNB._currentNoteID)
+    local note  = ed.noteID and BNB.GetNote(ed.noteID)
     -- The explorer's grid hides the editor but the note stays current: the
     -- strip hangs on the main window, so it hides itself (Dukul, 2026-10-22)
-    local grid = BNB.Explorer and BNB.Explorer.Mode() == "grid"
+    local grid = ed.index == 1 and BNB.Explorer and BNB.Explorer.Mode() == "grid"
     if grid or not BNB.AdvancedMode.IsRich(note) then
         strip:Hide()
         return
     end
-    if strip._under and BNB.mainFrame then   -- skin tabs hang under the window (a child's level cannot)
-        strip:SetFrameStrata(STRATA_BELOW[BNB.mainFrame:GetFrameStrata()] or "LOW")
+    local host = ed.host
+    if strip._under and host then   -- skin tabs hang under the window (a child's level cannot)
+        strip:SetFrameStrata(STRATA_BELOW[host:GetFrameStrata()] or "LOW")
     end
     strip:Show()
     -- Active button: full alpha. Inactive: dimmed (transparency only, per design).
-    local inView = BNB._editorInViewMode == true
+    local inView = ed.inViewMode == true
     if strip._editorTab and strip._editorTab.SetActive then   -- text tabs: dim, not fade
         strip._editorTab:SetActive(not inView)
         strip._viewTab:SetActive(inView)
@@ -2721,15 +2824,17 @@ function BNB.AM_RefreshTabs()
     if strip._viewTab   then strip._viewTab:SetAlpha(inView and ACTIVE_ALPHA or INACTIVE_ALPHA)   end
 end
 
-function BNB.AM_EnterViewMode(id)
-    BNB._editorInViewMode = true
+function BNB.AM_EnterViewMode(id, ed)
+    ed = Ed(ed)
+    if not ed then return end
+    Put(ed, "inViewMode", true)
     local note = id and BNB.GetNote(id)
     if not note then BNB.SendMessage("EditorViewMode", id); return end
 
     -- Build render scroll frame + render frame lazily
-    if not BNB._editorRenderScroll then
-        local rsf = BNB.CreateScrollFrame("BigNoteBoxRenderScroll", BNB.editorPane)
-        BNB._editorRenderScroll = rsf
+    if not ed.renderScroll then
+        local rsf = BNB.CreateScrollFrame(Editor.Key(ed, "BigNoteBoxRenderScroll"), ed.pane)
+        Put(ed, "renderScroll", rsf)
 
         local scrollBar = rsf.ScrollBar
         if scrollBar then
@@ -2740,8 +2845,8 @@ function BNB.AM_EnterViewMode(id)
         end
 
         local rf = BNB.AdvancedMode.CreateRenderFrame(
-            "BigNoteBoxRenderFrame", rsf)
-        BNB._editorRenderFrame = rf
+            Editor.Key(ed, "BigNoteBoxRenderFrame"), rsf)
+        Put(ed, "renderFrame", rf)
         rf:SetWidth(rsf:GetWidth() > 0 and rsf:GetWidth() or 400)
         rf:SetHeight(1)
         rsf:SetScrollChild(rf)
@@ -2760,8 +2865,8 @@ function BNB.AM_EnterViewMode(id)
             if tokensOnly and not rsf:IsVisible() then return end
             rf:SetWidth(w)
             -- Re-render if view mode is currently active on a rich note
-            if BNB._editorInViewMode and BNB._currentNoteID then
-                local rn = BNB.GetNote(BNB._currentNoteID)
+            if ed.inViewMode and ed.noteID then
+                local rn = BNB.GetNote(ed.noteID)
                 if rn and BNB.AdvancedMode.IsRich(rn) then
                     local bs = rn.fontSize or (BigNoteBoxDB and BigNoteBoxDB.fontSize) or BNB.DEFAULTS.fontSize
                     local html = BNB.AdvancedMode.ToHTML(rn.body or "", bs, w)
@@ -2774,18 +2879,20 @@ function BNB.AM_EnterViewMode(id)
                 end
             end
         end
+        local reflowKey, tokensKey = Editor.Key(ed, "editorRichReflow"), Editor.Key(ed, "editorRichTokens")
+        local function ReflowTokens() Reflow(true) end
         rsf:SetScript("OnSizeChanged", function()
-            BNB.Debounce("editorRichReflow", 0, Reflow)
+            BNB.Debounce(reflowKey, 0, Reflow)
         end)
         -- Note Settings changed the font, size or outline: draw again on the
         -- next frame, keeping the scroll (Reflow does nothing outside view mode)
-        BNB._editorRichRedraw = function()
-            BNB.Debounce("editorRichReflow", 0, Reflow)
-        end
+        Put(ed, "richRedraw", function()
+            BNB.Debounce(reflowKey, 0, Reflow)
+        end)
         -- A note token's data arrived or its value changed (ALL-481 S2 / S3):
         -- draw again. Its own debounce key: a size change must still reflow
-        BNB.RegisterMessage("EditorRichTokens", "TokensChanged", function()
-            BNB.Debounce("editorRichTokens", 0, function() Reflow(true) end)
+        BNB.RegisterMessage(Editor.Key(ed, "EditorRichTokens"), "TokensChanged", function()
+            BNB.Debounce(tokensKey, 0, ReflowTokens)
         end)
 
         -- Double-click the rendered text (or the empty area below it) opens the
@@ -2797,43 +2904,43 @@ function BNB.AM_EnterViewMode(id)
             local now = GetTime()
             if now - lastPress > 0.35 then lastPress = now; return end
             lastPress = 0
-            if not BNB._editorInViewMode or BNB._editorLocked then return end
-            BNB.AM_EnterEditMode()
+            if not ed.inViewMode or ed.locked then return end
+            BNB.AM_EnterEditMode(ed)
             C_Timer.After(0, function()
-                if BNB._editorBody and not BNB._editorInViewMode then BNB._editorBody:SetFocus() end
+                if ed.body and not ed.inViewMode then ed.body:SetFocus() end
             end)
         end
         rsf:EnableMouse(true); rsf:HookScript("OnMouseDown", OnPress)
         rf:EnableMouse(true);  rf:HookScript("OnMouseDown", OnPress)
         -- Lock cursor over the rendered text too (ALL-239)
-        BNB.SetHoverCursor(rsf, BNB.EditorLockKind)
-        BNB.SetHoverCursor(rf, BNB.EditorLockKind)
+        BNB.SetHoverCursor(rsf, LockKindOf(ed))
+        BNB.SetHoverCursor(rf, LockKindOf(ed))
 
         rsf:Hide()
     end
 
-    if BNB._editorBodyScroll then BNB._editorBodyScroll:Hide() end
-    if BNB._editorMarkupBar  then BNB._editorMarkupBar:Hide()  end
+    if ed.bodyScroll then ed.bodyScroll:Hide() end
+    if ed.markupBar  then ed.markupBar:Hide()  end
 
-    local rsf = BNB._editorRenderScroll
-    local rf  = BNB._editorRenderFrame
-    BNB.UpdateBodyTopAnchor()
+    local rsf = ed.renderScroll
+    local rf  = ed.renderFrame
+    BNB.UpdateBodyTopAnchor(ed)
     rf:Show()
     rsf:Show()
     rsf:SetVerticalScroll(0)
 
     -- Generation counter: stale deferred ticks from previous note switches
     -- must not overwrite the current note's content.
-    BNB._viewModeGen = (BNB._viewModeGen or 0) + 1
-    local gen = BNB._viewModeGen
+    ed.viewModeGen = ed.viewModeGen + 1
+    local gen = ed.viewModeGen
 
     -- Defer content rendering by one frame so the layout engine resolves
     -- editorPane width. On the same tick the window is first shown, GetWidth()
     -- returns 0, which leaves the SimpleHTML with no reflow width -> blank.
     C_Timer.After(0, function()
         -- Stale tick from a previous note switch or mode change
-        if BNB._viewModeGen ~= gen then return end
-        if not BNB._editorInViewMode then return end
+        if ed.viewModeGen ~= gen then return end
+        if not ed.inViewMode then return end
         if not rsf:IsShown() then return end
 
         -- The scroll frame's own width, as Reflow uses: it starts at the title
@@ -2842,7 +2949,7 @@ function BNB.AM_EnterViewMode(id)
         -- reflowed it (Dukul, 2026-10-10). The pane maths is only the fallback.
         local w = rsf:GetWidth()
         if not w or w <= 0 then
-            local paneW = BNB.editorPane:GetWidth()
+            local paneW = ed.pane:GetWidth()
             w = (paneW and paneW > 0) and (paneW - PAD - 22) or nil
         end
         if w then rf:SetWidth(w) end
@@ -2864,24 +2971,26 @@ function BNB.AM_EnterViewMode(id)
         rsf:SetVerticalScroll(0)
     end)
 
-    BNB.AM_RefreshTabs()
+    BNB.AM_RefreshTabs(ed)
     BNB.SendMessage("EditorViewMode", id)   -- the rich preview closes (RichPreview.lua)
 end
 
-function BNB.AM_EnterEditMode()
-    BNB._editorInViewMode = false
-    BNB._viewModeGen = (BNB._viewModeGen or 0) + 1  -- invalidate pending deferred ticks
-    if BNB._editorRenderScroll then BNB._editorRenderScroll:Hide() end
-    if BNB._editorRenderFrame  then BNB._editorRenderFrame:Hide()  end
-    if BNB._editorBodyScroll   then BNB._editorBodyScroll:Show()   end
+function BNB.AM_EnterEditMode(ed)
+    ed = Ed(ed)
+    if not ed then return end
+    Put(ed, "inViewMode", false)
+    ed.viewModeGen = ed.viewModeGen + 1  -- invalidate pending deferred ticks
+    if ed.renderScroll then ed.renderScroll:Hide() end
+    if ed.renderFrame  then ed.renderFrame:Hide()  end
+    if ed.bodyScroll   then ed.bodyScroll:Show()   end
 
-    local note = BNB._currentNoteID and BNB.GetNote(BNB._currentNoteID)
-    if BNB.AdvancedMode.IsRich(note) and BNB._editorMarkupBar then
-        BNB._editorMarkupBar:Show()
+    local note = ed.noteID and BNB.GetNote(ed.noteID)
+    if BNB.AdvancedMode.IsRich(note) and ed.markupBar then
+        ed.markupBar:Show()
     end
 
-    BNB.UpdateBodyTopAnchor()
-    BNB.AM_RefreshTabs()
+    BNB.UpdateBodyTopAnchor(ed)
+    BNB.AM_RefreshTabs(ed)
     BNB.SendMessage("EditorEditMode")
 end
 
@@ -2889,70 +2998,74 @@ end
 -- No-op if no note is selected or the selected note is not a rich note.
 -- Called by the keybind (BNB_KeybindToggleRichView) and can also be used
 -- by other systems that want to flip modes programmatically.
-function BNB.ToggleRichViewEdit()
-    local note = BNB._currentNoteID and BNB.GetNote(BNB._currentNoteID)
+function BNB.ToggleRichViewEdit(ed)
+    ed = Ed(ed)
+    if not ed then return end
+    local note = ed.noteID and BNB.GetNote(ed.noteID)
     if not BNB.AdvancedMode.IsRich(note) then return end
-    if BNB._editorInViewMode then
-        if BNB.AM_EnterEditMode then BNB.AM_EnterEditMode() end
+    if ed.inViewMode then
+        if BNB.AM_EnterEditMode then BNB.AM_EnterEditMode(ed) end
     else
-        if BNB.AM_EnterViewMode then BNB.AM_EnterViewMode(BNB._currentNoteID) end
+        if BNB.AM_EnterViewMode then BNB.AM_EnterViewMode(ed.noteID, ed) end
     end
 end
 
 --------------------------------------------------------------------------------
 -- BUILD NOTE EDITOR
 --------------------------------------------------------------------------------
-function BNB.BuildNoteEditor()
-    local pane = BNB.editorPane
-    if not pane then return end
+-- Builds every part of editor ed in its pane. The main window's editor is
+-- instance 1 (BNB.BuildNoteEditor below); a note window (ALL-547 S2) makes
+-- its own object with Editor.New and builds it the same way.
+local function BuildEditor(ed)
+    local pane = ed.pane
 
     local emptyState = BNB._BuildEditorEmptyState(pane)
-    BNB._editorEmptyState = emptyState
+    Put(ed, "emptyState", emptyState)
 
-    local titleBg, titleEb, titleUl, tsStrip, statsStrip = BuildTitleField(pane)
-    BNB._editorTitleBg        = titleBg
-    BNB._editorTitle          = titleEb
-    BNB._editorTitleUnderline = titleUl
-    BNB._editorTimestamp      = tsStrip
-    BNB._editorStatsStrip     = statsStrip
+    local titleBg, titleEb, titleUl, tsStrip, statsStrip = BuildTitleField(ed, pane)
+    Put(ed, "titleBg",        titleBg)
+    Put(ed, "title",          titleEb)
+    Put(ed, "titleUnderline", titleUl)
+    Put(ed, "timestamp",      tsStrip)
+    Put(ed, "statsStrip",     statsStrip)
 
     -- Invisible button overlaid on the right half of the timestamp strip.
     -- Becomes clickable only when the current note has coord data.
-    local toolbar = BuildToolbar(pane)
-    BNB._editorToolbar = toolbar
+    local toolbar = BuildToolbar(ed, pane)
+    Put(ed, "toolbar", toolbar)
     -- World event art on the main window (ALL-584, UI/WorldEvents.lua)
-    if BNB.DecorateMainWindow and BNB.mainFrame then BNB.DecorateMainWindow(BNB.mainFrame) end
-    BNB.ApplySaveMode()
+    if ed.index == 1 and BNB.DecorateMainWindow and ed.host then BNB.DecorateMainWindow(ed.host) end
+    BNB.ApplySaveMode(ed)
 
     -- Tag strip sits between body and toolbar — build after toolbar so we know TOOLBAR_H
-    local tagStrip, tagStripSep = BuildTagStrip(pane, toolbar)
-    BNB._editorTagStrip    = tagStrip
-    BNB._editorTagStripSep = tagStripSep
+    local tagStrip, tagStripSep = BuildTagStrip(ed, pane, toolbar)
+    Put(ed, "tagStrip",    tagStrip)
+    Put(ed, "tagStripSep", tagStripSep)
 
     -- WYSIWYG bar sits between timestamp strip and body.
     -- topAnchor is the bar when visible, tsStrip when hidden.
-    local wysiwygBar = BNB._BuildWysiwygBar(pane, BNB._editorTopRow)
-    BNB._editorWysiwygBar = wysiwygBar
+    local wysiwygBar = BNB._BuildWysiwygBar(pane, ed.topRow, ed)
+    Put(ed, "wysiwygBar", wysiwygBar)
 
     -- Markup bar sits between WYSIWYG bar and body (rich notes only).
-    local markupBar = BuildMarkupBar(pane, wysiwygBar)
-    BNB._editorMarkupBar = markupBar
+    local markupBar = BuildMarkupBar(ed, pane, wysiwygBar)
+    Put(ed, "markupBar", markupBar)
 
     local topAnchor  = (BigNoteBoxDB and BigNoteBoxDB.wysiwygBarVisible ~= false)
-                       and wysiwygBar or BNB._editorTopRow
-    local bodyScroll, bodyEb = BuildBodyField(pane, topAnchor)
-    BNB._editorBodyScroll = bodyScroll
-    BNB._editorBody       = bodyEb
+                       and wysiwygBar or ed.topRow
+    local bodyScroll, bodyEb = BuildBodyField(ed, pane, topAnchor)
+    Put(ed, "bodyScroll", bodyScroll)
+    Put(ed, "body",       bodyEb)
     -- ALL-95: the lock cursor over a locked note's text. The scroll frame too,
     -- always: a short plain note leaves most of the area to it (ALL-239). The
     -- rich view frames get it where they are built (AM_EnterViewMode)
-    BNB.SetHoverCursor(bodyEb, BNB.EditorLockKind)
-    BNB.SetHoverCursor(bodyScroll, BNB.EditorLockKind)
+    BNB.SetHoverCursor(bodyEb, LockKindOf(ed))
+    BNB.SetHoverCursor(bodyScroll, LockKindOf(ed))
 
     -- When focus enters the body, the user is still working on the new note —
     -- dismiss any open discard popup so it doesn't fire while they type.
     bodyEb:HookScript("OnEditFocusGained", function()
-        if BNB._pendingNewNoteID == BNB._currentNoteID then
+        if BNB._pendingNewNoteID == ed.noteID then
             StaticPopup_Hide("BNB_DISCARD_NEW_NOTE")
         end
     end)
@@ -2961,7 +3074,7 @@ function BNB.BuildNoteEditor()
     titleUl:Hide()
     tsStrip:Hide()
     statsStrip:Hide()
-    BNB._editorStatusBar:Hide()
+    ed.statusBar:Hide()
     bodyScroll:Hide()
     tagStrip:Hide()
     tagStripSep:Hide()
@@ -2972,7 +3085,14 @@ function BNB.BuildNoteEditor()
     markupBar:Hide()
     emptyState:Show()
 
-    -- Build rich tab strip (deferred one tick so mainFrame exists and is sized)
-    C_Timer.After(0, function() BuildRichTabStrip() end)
+    -- Build rich tab strip (deferred one tick so its window exists and is sized)
+    C_Timer.After(0, function() BuildRichTabStrip(ed) end)
+end
+
+-- The main window's editor: instance 1, in BNB.editorPane (UI/MainWindow.lua)
+function BNB.BuildNoteEditor()
+    local pane = BNB.editorPane
+    if not pane or Editor.Main() then return end
+    BuildEditor(Editor.New(pane, BNB.mainFrame))
 end
 
