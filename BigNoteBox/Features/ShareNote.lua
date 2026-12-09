@@ -573,7 +573,9 @@ local function BuildShareWindow()
     -- the preset's look). Deferred one tick so template textures are initialized.
     C_Timer.After(0, function()
         local skinMode = BigNoteBoxDB and BigNoteBoxDB.skinMode
-        if not skinMode then
+        -- A theme-dressed button keeps the theme's art: a green tint over the
+        -- Forever red caps turns them dark brown (ALL-647 S3 review)
+        if not skinMode and not bcbShareBtn._bnbThemed then
             pcall(function()
                 for _, region in ipairs({ bcbShareBtn:GetRegions() }) do
                     if region.IsObjectType and region:IsObjectType("Texture") then
