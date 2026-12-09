@@ -86,7 +86,7 @@ local function MakeLargeButton(parent, text, w, h)
         local bfs = btn:GetFontString()
         if bfs then pcall(function() bfs:SetFont(BNB.GetLocaleFont(), 16, "") end) end
     end
-    return btn
+    return BNB.DressButton(btn)   -- normal-mode theme (ALL-647 S3)
 end
 --------------------------------------------------------------------------------
 local function GetOverlayColor()

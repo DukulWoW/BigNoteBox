@@ -573,6 +573,7 @@ function BNB.CreateButton(name, parent, text, w, h)
     local btn = CreateFrame("Button", name, parent, BNB.PanelButtonTemplate())
     btn:SetSize(w or 80, h or 22)
     btn:SetText(text or "")
+    if BNB.DressButton then BNB.DressButton(btn) end   -- normal-mode theme (ALL-647 S3)
     return BNB.AutoFitButton(btn)
 end
 

@@ -392,6 +392,7 @@ local function BuildPicker()
     tabInst:SetSize(90, TAB_H)
     tabInst:SetPoint("LEFT", tabZone, "RIGHT", 4, 0)
     tabInst:SetText(BNB.L["ZP_TAB_INSTANCES"])
+    BNB.DressButton(tabZone); BNB.DressButton(tabInst)   -- normal-mode theme (ALL-647 S3)
 
     -- ── Search box ────────────────────────────────────────────────────────────
     local searchFrame = BNB.CreateBackdropFrame("Frame", nil, f)

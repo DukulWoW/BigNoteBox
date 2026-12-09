@@ -47,6 +47,9 @@ local function CreateOptionsPanel()
     pcall(function() DynamicResizeButton_Resize(btn) end)
     local bfs = btn:GetFontString()
     if bfs then pcall(function() bfs:SetFont(BNB.GetLocaleFont(), 20, "") end) end
+    -- Normal-mode theme (ALL-647 S3), dressed on first show: the panel is
+    -- made at ADDON_LOADED, before the theme is known
+    panel:HookScript("OnShow", function() BNB.DressButton(btn) end)
     btn:SetScript("OnClick", function()
         if BNB.OpenConfig then BNB.OpenConfig() end
     end)

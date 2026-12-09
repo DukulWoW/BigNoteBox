@@ -105,6 +105,7 @@ local function MakeRedButton(parent, text, w, h)
         local btn = CreateFrame("Button", nil, parent, "SharedButtonTemplate")
         btn:SetSize(w or 80, h or 24)
         btn:SetText(text or "")
+        BNB.DressButton(btn)            -- normal-mode theme (ALL-647 S3)
         return BNB.AutoFitButton(btn)   -- long translations (ALL-651)
     end
 

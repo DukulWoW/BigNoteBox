@@ -23,14 +23,20 @@
 --       foreverLook = true: the theme draws the Forever client's look, so the
 --                        Forever-only extras (pane glows, the main window's
 --                        quest-log strip, Forever's snow spots) come with it
---       (S2-S4 add more builders: buttons, scrollbars, sliders; a missing
---        builder = the Default look for that piece)
+--       DressButton(b) = draw a template text button (BNB.PanelButtonTemplate
+--                        or SharedButtonLargeTemplate) in the theme, right
+--                        after it is made; the template keeps its label,
+--                        fonts and scripts (S3)
+--       (S4 adds scrollbars and sliders; a missing builder = the Default
+--        look for that piece)
 --   }
 --   BNB.ActiveTheme()      -> def, key  (nil in skin mode or on Default)
 --   BNB.ThemeList()        -> { key, ... } the themes this client can pick,
 --                             "default" first
 --   BNB.ThemeLabel(key)    -> label for the dropdown
 --   BNB.DressWindow(f, opts) -> the active theme's DressWindow, pcall-wrapped
+--   BNB.DressButton(b)     -> the active theme's DressButton, pcall-wrapped;
+--                             returns b
 --   BNB.ForeverLook()      -> true on the Forever client, or while a
 --                             foreverLook theme draws the windows
 
@@ -57,10 +63,13 @@ local function Available(key)
     return true
 end
 
--- Decided once per load (the first window asks), as the skin mode switch is
+-- Decided once per load (the first window asks), as the skin mode switch is.
+-- Not before login: a button made while the files load or at ADDON_LOADED
+-- would otherwise fix the theme before the character's settings profile is
+-- in place (it can switch at PLAYER_LOGIN, Core/Profiles.lua) (S3)
 local _decided, _def, _key
 function BNB.ActiveTheme()
-    if not _decided then
+    if not _decided and BigNoteBoxDB and IsLoggedIn() then
         _decided = true
         local db = BigNoteBoxDB
         local key = db and db.normalTheme or BNB.DEFAULTS.normalTheme
@@ -89,6 +98,12 @@ end
 function BNB.DressWindow(f, opts)
     local def = BNB.ActiveTheme()
     if def and def.DressWindow and f then pcall(def.DressWindow, f, opts or {}) end
+end
+
+function BNB.DressButton(b)
+    local def = BNB.ActiveTheme()
+    if def and def.DressButton and b then pcall(def.DressButton, b) end
+    return b
 end
 
 -- The Forever client's look: the client itself, or a theme that draws it on

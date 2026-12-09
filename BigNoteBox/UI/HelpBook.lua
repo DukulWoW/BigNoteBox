@@ -1554,6 +1554,7 @@ local function Build()
         Big("GetNormalFontObject",    "SetNormalFontObject",    "BNBHelpBookStartFont")
         Big("GetHighlightFontObject", "SetHighlightFontObject", "BNBHelpBookStartFontHL")
         Big("GetDisabledFontObject",  "SetDisabledFontObject",  "BNBHelpBookStartFontDis")
+        BNB.DressButton(f._start)   -- normal-mode theme (ALL-647 S3)
     end
     f._start:SetPoint("BOTTOM", page, "BOTTOM", -4, LAY.footY - 1)
     f._start:SetScript("OnClick", function(self) HB.ShowPage(self._to or 1) end)

@@ -44,6 +44,7 @@ function BNB.CreateLinkButton(parent, text, url, skin)
         b = CreateFrame("Button", nil, parent, BNB.PanelButtonTemplate())
         b:SetHeight(BTN_H)
         b:SetText(text)
+        BNB.DressButton(b)     -- normal-mode theme (ALL-647 S3)
         BNB.AutoFitButton(b)   -- long translations (ALL-651)
     end
     b:SetScript("OnClick", function(self) BNB.ShowClipboardHint(url, self, true, true) end)

@@ -400,6 +400,7 @@ local function BuildEmptyState(parent)
         newBtn:SetText(L["NE_CREATE_NEW_NOTE_BTN"])
         local bfs = newBtn:GetFontString()
         if bfs then pcall(function() bfs:SetFont(BNB.GetLocaleFont(), 16, "") end) end
+        BNB.DressButton(newBtn)   -- normal-mode theme (ALL-647 S3)
     end
     newBtn:SetPoint("TOP", hintLbl, "BOTTOM", 0, -14)
     newBtn:SetScript("OnClick", function()

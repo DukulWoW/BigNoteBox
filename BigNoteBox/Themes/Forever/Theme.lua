@@ -5,6 +5,8 @@
 -- _work/tools/forever-art.py; tuned in the dev test window /bnbforever
 -- (BigNoteBox_Dev/ForeverThemeTest.lua), whose numbers these are.
 --
+-- S3 (2026-12-08): text buttons (BNB.CreateButton and the direct template
+-- buttons) get the red bronze-edged button through BNB.DressButton.
 -- S2 (2026-12-06): the main window, Focus mode and the rich preview too; the
 -- main window keeps its pane glows (opts.noGlow) and, with foreverLook, gets
 -- the Forever client's quest-log strip and snow spots.
@@ -166,9 +168,111 @@ local function DressWindow(f, opts)
     DressClose(f, lvl + 2, cy)
 end
 
+-- ── Text buttons (S3) ────────────────────────────────────────────────────────
+-- The Forever client's red three-part button (its SharedButtonTemplate art,
+-- bronze edges): left cap 114, centre 64 (tiled), right cap 292, all 128
+-- high, drawn at the button's height as in the test window's TextButton. A
+-- button narrower than both caps cuts them from the inside, as the game's own
+-- three-slice buttons do: the right cap first (it is mostly plain red), then
+-- both to half the width each.
+-- The template stays: label, font objects (hover / disabled colours), pushed
+-- text offset, AutoFit and every caller's script work as before. Its own art
+-- goes to alpha 0, so its state updates (SetAtlas on press / enable) cannot
+-- bring it back.
+local BTN_L, BTN_C, BTN_R, BTN_H = 114, 64, 292, 128
+local BTN_HL_ALPHA = 0.22   -- hover = the normal art added, as in the test window
+
+local function DressButton(b)
+    if not b or b._bnbThemed then return end
+    b._bnbThemed = "forever"
+    local label = b.GetFontString and b:GetFontString()
+    for _, rg in ipairs({ b:GetRegions() }) do
+        if rg ~= label and rg:IsObjectType("Texture") then rg:SetAlpha(0) end
+    end
+
+    local l = b:CreateTexture(nil, "BACKGROUND")
+    local r = b:CreateTexture(nil, "BACKGROUND")
+    local c = b:CreateTexture(nil, "BACKGROUND")
+    l:SetPoint("TOPLEFT");  l:SetPoint("BOTTOMLEFT")
+    r:SetPoint("TOPRIGHT"); r:SetPoint("BOTTOMRIGHT")
+    c:SetPoint("TOPLEFT", l, "TOPRIGHT"); c:SetPoint("BOTTOMRIGHT", r, "BOTTOMLEFT")
+    local parts, hl = { l, c, r }, {}
+    local FILES = { "left", "center", "right" }
+    for i, src in ipairs(parts) do
+        local h = b:CreateTexture(nil, "HIGHLIGHT")
+        h:SetAllPoints(src); h:SetBlendMode("ADD"); h:SetAlpha(BTN_HL_ALPHA)
+        if i == 2 then
+            h:SetTexture(ART .. "Buttons\\redbutton-center", "REPEAT", "CLAMP")
+        else
+            h:SetTexture(ART .. "Buttons\\redbutton-" .. FILES[i])
+        end
+        hl[i] = h
+    end
+
+    local function Layout()
+        local w, h = b:GetWidth(), b:GetHeight()
+        if not (w and h) or w <= 0 or h <= 0 then return end
+        local k = h / BTN_H
+        local fullL, fullR = BTN_L * k, BTN_R * k
+        local lw, rw = fullL, fullR
+        if lw + rw > w then
+            if lw <= w / 2 then rw = w - lw else lw, rw = w / 2, w / 2 end
+        end
+        l:SetWidth(math.max(lw, 0.01)); r:SetWidth(math.max(rw, 0.01))
+        local l1 = lw / fullL
+        local r0 = 1 - rw / fullR
+        local cx = math.max(w - lw - rw, 0.01) / (BTN_C * k)
+        l:SetTexCoord(0, l1, 0, 1); hl[1]:SetTexCoord(0, l1, 0, 1)
+        c:SetTexCoord(0, cx, 0, 1); hl[2]:SetTexCoord(0, cx, 0, 1)
+        r:SetTexCoord(r0, 1, 0, 1); hl[3]:SetTexCoord(r0, 1, 0, 1)
+    end
+
+    local painted
+    local function Paint(state)
+        if state == nil then
+            if not b:IsEnabled() then state = "-disabled"
+            elseif b:GetButtonState() == "PUSHED" then state = "-pressed"
+            else state = "" end
+        end
+        if state ~= painted then
+            painted = state
+            l:SetTexture(ART .. "Buttons\\redbutton-left" .. state)
+            c:SetTexture(ART .. "Buttons\\redbutton-center" .. state, "REPEAT", "CLAMP")
+            r:SetTexture(ART .. "Buttons\\redbutton-right" .. state)
+        end
+        Layout()
+    end
+
+    -- Size from a child of our own (a caller's OnSizeChanged cannot drop it);
+    -- enabled state from method hooks (they outlive any SetScript). Pressed:
+    -- painted on mouse down, then watched until the game un-pushes the
+    -- button (release, or the cursor leaving), so a caller's OnMouseUp is
+    -- not needed
+    local watch = CreateFrame("Frame", nil, b)
+    watch:SetAllPoints(b)
+    watch:SetScript("OnSizeChanged", Layout)
+    local function Unpress()
+        if b:GetButtonState() ~= "PUSHED" then
+            watch:SetScript("OnUpdate", nil)
+            Paint()
+        end
+    end
+    b:HookScript("OnMouseDown", function(self)
+        if not self:IsEnabled() then return end
+        Paint("-pressed")
+        watch:SetScript("OnUpdate", Unpress)
+    end)
+    b:HookScript("OnShow", function() Paint() end)
+    hooksecurefunc(b, "SetEnabled", function() Paint() end)
+    hooksecurefunc(b, "Enable", function() Paint() end)
+    hooksecurefunc(b, "Disable", function() Paint() end)
+    Paint()
+end
+
 BNB.RegisterTheme("forever", {
     labelKey  = "CFG_THEME_FOREVER",
     available = function() return not BNB.IsForever end,
     DressWindow = DressWindow,
+    DressButton = DressButton,
     foreverLook = true,
 })
